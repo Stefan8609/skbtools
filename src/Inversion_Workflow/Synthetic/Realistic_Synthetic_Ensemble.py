@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from acoustics.synthetic_esv_tables import ESV_GENERATE
+from acoustics.synthetic_esv_tables import ESV_GENERATE, ESV_MODERATE
 from bermuda_data import PROJECT_ROOT, gps_data_path, gps_output_path
 from Inversion_Workflow.Forward_Model.Calculate_Times_Bias import (
     NOMINAL_SOUND_SPEED_MPS,
@@ -44,9 +44,13 @@ N_REALIZATIONS = 10
 FIRST_SEED = 0
 N_WORKERS = 10
 DOGS = (1, 3, 4)
-# Generation and inversion use the same ESV table, so every error comes from a knob.
+# Surveys are generated with the cast-2 profile. Full-preset cells invert with the
+# cast-2 profile heaved 10 m at the thermocline (``PROFILE_ERROR``), as the real
+# inversion's profile is itself uncertain; cells of one source alone use cast 2.
 GENERATION_TABLE = ESV_GENERATE
 INVERSION_TABLE = ESV_GENERATE
+PROFILE_ERROR_TABLE = ESV_MODERATE
+PROFILE_ERROR = {"esv_table": PROFILE_ERROR_TABLE}
 DOWNSAMPLE = 50
 # The lever-free offset search needs more epochs: at 50 its integer-second test
 # fails for about a quarter of the "random" preset DOGs.
@@ -58,9 +62,10 @@ LEVER_START_SD_M = 0.3
 OUTPUT_DIR = gps_output_path("Realistic_Synthetic")
 
 # The sources the acoustic data cannot constrain, from two ocean models at the site
-# on 16 June 2020: depth-mean current (E, N m/s) and the plane-fit horizontal
-# gradient of the ESV (E, N m/s per km; HYCOM the mean of 00 and 12 UTC). The models
-# agree on direction and differ 3-4x in size, so they bracket the current.
+# on 16 June 2020, GLORYS12 (Copernicus GLOBAL_MULTIYEAR_PHY_001_030, daily) and
+# HYCOM GOFS 3.1 (GLBy0.08 expt_93.0, 3-hourly): depth-mean current (E, N m/s) and
+# the plane-fit horizontal gradient of the ESV (E, N m/s per km; HYCOM the mean of
+# 00 and 12 UTC). They agree on direction and differ 3-4x in size.
 OCEAN_MODELS = {
     "glorys": {
         "current_mps": (0.016, -0.026),
@@ -104,14 +109,19 @@ BUDGET_GROUPS = {
 }
 
 
-def full_preset(name, ocean_model="glorys"):
-    """Knobs of preset ``name`` with the current and gradient of ``ocean_model``."""
-    return {**PRESETS[name], **OCEAN_MODELS[ocean_model]}
+def full_preset(name, ocean_model="glorys", track="bermuda"):
+    """Knobs of preset ``name`` with the current and gradient of ``ocean_model``,
+    sailing ``track``. The cross keeps every ping: the real dropout pattern belongs
+    to the Bermuda track."""
+    knobs = {**PRESETS[name], **OCEAN_MODELS[ocean_model], "track": track}
+    if track == "cross":
+        del knobs["dropouts"]
+    return knobs
 
 
-def preset_group_knobs(preset, group, ocean_model="glorys"):
-    """Knobs of one budget group, taken from the full preset."""
-    full = full_preset(preset, ocean_model)
+def preset_group_knobs(preset, group, ocean_model="glorys", track="bermuda"):
+    """Knobs of one budget group, taken from the full preset (may be empty)."""
+    full = full_preset(preset, ocean_model, track)
     return {key: full[key] for key in BUDGET_GROUPS[group] if key in full}
 
 
@@ -131,38 +141,50 @@ def experiment_cells(experiment, ocean_model="glorys", track="bermuda"):
     """List of (cell name, knobs, inversion settings) for an experiment.
 
     ``ocean_model`` sets the current and gradient of the preset-based experiments
-    (the "currents" sweep sets its own); every cell sails ``track``. Cell names end
-    in ``run_label``.
+    (the "currents" sweep sets its own); every cell sails ``track``. Cells with the
+    full preset also invert with ``PROFILE_ERROR``. Cell names end in ``run_label``.
     """
     lever_fixed = {"lever": "lever_fixed", "clock_drift": False}
     cells = []
     if experiment == "coverage":
         for preset in PRESETS:
+            knobs = full_preset(preset, ocean_model, track)
             for lever in ("lever_fixed", "lever_free"):
                 for drift in (False, True):
                     name = f"{preset}_{lever}" + ("_drift" if drift else "")
-                    settings = {"lever": lever, "clock_drift": drift}
-                    cells.append((name, full_preset(preset, ocean_model), settings))
+                    settings = {"lever": lever, "clock_drift": drift, **PROFILE_ERROR}
+                    cells.append((name, knobs, settings))
     elif experiment == "budget":
         for preset in PRESETS:
-            knobs = full_preset(preset, ocean_model)
-            cells.append((f"{preset}_all", knobs, lever_fixed))
+            knobs = full_preset(preset, ocean_model, track)
+            cells.append((f"{preset}_all", knobs, {**lever_fixed, **PROFILE_ERROR}))
             for group in BUDGET_GROUPS:
-                alone = preset_group_knobs(preset, group, ocean_model)
+                alone = preset_group_knobs(preset, group, ocean_model, track)
+                if not alone:  # dropouts on the cross
+                    continue
                 cells.append((f"{preset}_only_{group}", alone, lever_fixed))
                 without = {key: v for key, v in knobs.items() if key not in alone}
-                cells.append((f"{preset}_without_{group}", without, lever_fixed))
+                settings = {**lever_fixed, **PROFILE_ERROR}
+                cells.append((f"{preset}_without_{group}", without, settings))
                 # Is a drift recovered alone, and does dc(t) alone produce one?
                 if group in ("clock_drift", "dc_series"):
                     drift = {"lever": "lever_fixed", "clock_drift": True}
                     cells.append((f"{preset}_only_{group}_drift", alone, drift))
+            only_profile = {**lever_fixed, **PROFILE_ERROR}
+            cells.append((f"{preset}_only_esv_profile", {}, only_profile))
+            cells.append((f"{preset}_without_esv_profile", knobs, lever_fixed))
     elif experiment == "halfsplit":
         # Each half of the survey inverted alone, as the real-data half-split: is
         # the half-to-half spread a fair measure of the error?
         for preset in PRESETS:
             for half in (1, 2):
-                settings = {"lever": "lever_free", "clock_drift": False, "half": half}
-                knobs = full_preset(preset, ocean_model)
+                settings = {
+                    "lever": "lever_free",
+                    "clock_drift": False,
+                    "half": half,
+                    **PROFILE_ERROR,
+                }
+                knobs = full_preset(preset, ocean_model, track)
                 cells.append((f"{preset}_half{half}", knobs, settings))
             # Alternating 15-min blocks, as the real-data ar1_common30_alt15a/b runs.
             for parity, name in ((0, "a"), (1, "b")):
@@ -170,8 +192,9 @@ def experiment_cells(experiment, ocean_model="glorys", track="bermuda"):
                     "lever": "lever_free",
                     "clock_drift": False,
                     "alt_block": (ALT_BLOCK_S, parity),
+                    **PROFILE_ERROR,
                 }
-                knobs = full_preset(preset, ocean_model)
+                knobs = full_preset(preset, ocean_model, track)
                 cells.append((f"{preset}_alt15{name}", knobs, settings))
     elif experiment == "currents":
         for speed in (0.0, 0.02, 0.05, 0.10):
@@ -309,7 +332,7 @@ def run_realization(task):
     """Generate one survey (three DOGs) and invert each DOG; return CSV rows."""
     experiment, cell, knobs, settings, seed = task
     tables_gen = load_table(GENERATION_TABLE)
-    tables_inv = load_table(INVERSION_TABLE)
+    tables_inv = load_table(settings.get("esv_table", INVERSION_TABLE))
     to_enu = enu_rotation()
     rows, arrays = [], {}
     for DOG_num in DOGS:

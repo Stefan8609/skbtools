@@ -33,6 +33,7 @@ SOURCES = (
     ("current", "Steady current, 3.1 cm/s (GLORYS)", "only_current"),
     ("dc_gradient", "Lateral δc gradient, 2.8 mm/s/km (GLORYS)", "only_dc_gradient"),
     ("gnss_common", "GNSS common error, 2/2/5 cm", "only_gnss_common"),
+    ("esv_profile", "Sound-speed profile, 10 m heave", "only_esv_profile"),
     ("clock_drift", "Clock drift, 1 ppb", None),
     ("gnss_relative", "GNSS antenna misfit (real)", None),
     ("timing_noise", "Timing noise, 20 µs", None),

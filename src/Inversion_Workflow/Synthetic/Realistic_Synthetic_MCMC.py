@@ -7,9 +7,10 @@ sampler are replaced: the ESV table, DOG prior centres (truth plus
 ``PRIOR_CENTER_ERROR_SD_M`` noise), alignment offsets (truth rounded to
 ``OFFSET_ROUND_S``) and DOG 1's vessel positions for all DOGs.
 
-``ONLY`` runs one error-budget group over the measurement floor, the floor alone
-("floor"), or the floor inverted with the wrong-profile ``PROFILE_ERROR_TABLE``
-("esv_profile").
+The full preset is inverted with the wrong-profile ``PROFILE_ERROR_TABLE``. ``ONLY``
+runs one error-budget group over the measurement floor, the floor alone ("floor"),
+or the floor inverted with the wrong profile ("esv_profile"); these use the
+correct profile otherwise.
 
 ``summarize_laplace`` writes ``OUTPUT_DIR/<run>_laplace.csv`` from the sampler's
 Laplace approximation of each survey (seconds per survey): per seed and DOG, the
@@ -25,7 +26,6 @@ from multiprocessing import Pool
 
 import numpy as np
 
-from acoustics.synthetic_esv_tables import ESV_MODERATE
 from bermuda_data import gps_output_path
 from Inversion_Workflow.MCMC_Functions.MCMC_diagnostics import (
     rank_normalized_split_rhat,
@@ -51,6 +51,7 @@ from Inversion_Workflow.Synthetic.Realistic_Synthetic_Ensemble import (
     BUDGET_GROUPS,
     GENERATION_TABLE,
     INVERSION_TABLE,
+    PROFILE_ERROR_TABLE,
     full_preset,
     load_table,
     preset_group_knobs,
@@ -66,7 +67,6 @@ RUN_VARIANT = os.environ.get("SYN_RUN", "ar1_common30")
 # than the floor's.
 ONLY = os.environ.get("SYN_ONLY") or None
 FLOOR_GROUPS = ("timing_noise", "dropouts")
-PROFILE_ERROR_TABLE = ESV_MODERATE
 N_LAPLACE_SURVEYS = 200
 N_LAPLACE_DRAWS = 4000
 N_WORKERS = 10
@@ -92,7 +92,7 @@ def run_name():
 def survey_knobs():
     """Knobs of every survey of the run: the full preset, or the floor plus ONLY."""
     if ONLY is None:
-        knobs = full_preset(PRESET, OCEAN_MODEL)
+        knobs = full_preset(PRESET, OCEAN_MODEL, TRACK)
     else:
         groups = [group for group in BUDGET_GROUPS if group not in FLOOR_GROUPS]
         if ONLY not in ("floor", "esv_profile", *groups):
@@ -103,14 +103,15 @@ def survey_knobs():
         knobs = {}
         added = (ONLY,) if ONLY in groups else ()
         for group in FLOOR_GROUPS + added:
-            knobs.update(preset_group_knobs(PRESET, group, OCEAN_MODEL))
+            knobs.update(preset_group_knobs(PRESET, group, OCEAN_MODEL, TRACK))
     return {**knobs, "track": TRACK}
 
 
 def synthetic_problem(seed):
     """Sampler model, problem and truth for the survey of one seed."""
     knobs = survey_knobs()
-    inversion_table = PROFILE_ERROR_TABLE if ONLY == "esv_profile" else INVERSION_TABLE
+    profile_error = ONLY in (None, "esv_profile")
+    inversion_table = PROFILE_ERROR_TABLE if profile_error else INVERSION_TABLE
     tables_gen = load_table(GENERATION_TABLE)
     tables_inv = load_table(inversion_table)
     # All three DOGs are generated (and prior centres drawn) whatever DOGs the

@@ -113,6 +113,10 @@ def check_knobs(knobs):
             raise ValueError(f"{name} must be >= 0, got {k[name]}")
     if np.any(np.asarray(k["gnss_common_sd_m"]) < 0) or k["gnss_common_tau_s"] <= 0:
         raise ValueError("gnss_common_sd_m must be >= 0 and gnss_common_tau_s > 0")
+    if k["dropouts"] == "real_pattern" and k["track"] != "bermuda":
+        raise ValueError(
+            f"the real dropout pattern needs the Bermuda track, got {k['track']!r}"
+        )
     return k
 
 

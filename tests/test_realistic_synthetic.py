@@ -89,8 +89,10 @@ def test_coverage_cells_carry_track_and_ocean_model_and_summary_table(tmp_path):
     names = [name for name, _, _ in cells]
     assert names[0] == "observed_lever_fixed_hycom_cross"
     assert all(name.endswith("_hycom_cross") for name in names)
-    assert all(knobs["track"] == "cross" for _, knobs, _ in cells)
-    assert all(knobs["current_mps"] == (0.015, -0.111) for _, knobs, _ in cells)
+    for _, knobs, settings in cells:
+        assert knobs["track"] == "cross" and "dropouts" not in knobs
+        assert knobs["current_mps"] == (0.015, -0.111)
+        assert settings["esv_table"] == ens.PROFILE_ERROR_TABLE
     assert ens.run_label() == ""
     with pytest.raises(ValueError):
         ens.experiment_cells("coverage", "glorys", "hourglass")
@@ -141,6 +143,7 @@ def test_merge_task_csvs_joins_tasks_and_rejects_repeats(tmp_path, monkeypatch):
         {"timing_noise_s": -1e-6},
         {"dropouts": "random"},
         {"track": "hourglass"},
+        {"track": "cross", "dropouts": "real_pattern"},
         {"gnss_common_tau_s": 0.0},
     ],
 )
@@ -205,12 +208,25 @@ def test_knobs_act_as_documented():
     assert abs(keep.mean() - 46221 / 59992) < 0.01
 
 
-def test_presets_are_valid_knobs_with_both_ocean_models():
+def test_presets_are_valid_knobs_on_both_tracks_and_ocean_models():
     for preset in ens.PRESETS:
         for model in ens.OCEAN_MODELS:
-            rs.check_knobs(ens.full_preset(preset, model))
-    budget = {name: knobs for name, knobs, _ in ens.experiment_cells("budget")}
-    assert set(budget["random_only_current"]) == {"current_mps", "track"}
+            for track in ("bermuda", "cross"):
+                rs.check_knobs(ens.full_preset(preset, model, track))
+
+
+def test_budget_inverts_only_the_full_preset_with_profile_error():
+    budget = {name: cell for name, *cell in ens.experiment_cells("budget")}
+    knobs, settings = budget["random_only_current"]
+    assert set(knobs) == {"current_mps", "track"} and "esv_table" not in settings
+    assert budget["random_all"][1]["esv_table"] == ens.PROFILE_ERROR_TABLE
+    knobs, settings = budget["random_only_esv_profile"]
+    assert knobs == {"track": "bermuda"}
+    assert settings["esv_table"] == ens.PROFILE_ERROR_TABLE
+    knobs, settings = budget["random_without_esv_profile"]
+    assert knobs == budget["random_all"][0] and "esv_table" not in settings
+    cross = [name for name, _, _ in ens.experiment_cells("budget", track="cross")]
+    assert "random_only_dropouts_cross" not in cross
 
 
 def test_synthetic_mcmc_budget_knobs(monkeypatch):
@@ -226,6 +242,8 @@ def test_synthetic_mcmc_budget_knobs(monkeypatch):
     assert "dc_series" not in knobs
     monkeypatch.setattr(sm, "ONLY", "esv_profile")
     assert set(sm.survey_knobs()) == {"timing_noise_s", "dropouts", "track"}
+    monkeypatch.setattr(sm, "TRACK", "cross")
+    assert set(sm.survey_knobs()) == {"timing_noise_s", "track"}
     monkeypatch.setattr(sm, "ONLY", "transmit")
     with pytest.raises(ValueError, match="SYN_ONLY"):
         sm.survey_knobs()
