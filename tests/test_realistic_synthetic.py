@@ -50,20 +50,10 @@ def test_dc_series_random_walk_size_and_seed():
     np.testing.assert_array_equal(walks[3], rs.dc_series_mps(t, knobs, 3))
 
 
-def test_dc_series_observed_and_sinusoid():
+def test_dc_series_observed():
     t = np.array([20111.0, 21911.0 + 1.0, 81199.0])
     observed = rs.dc_series_mps(t, {**rs.ZERO_KNOBS, "dc_series": "observed"}, 0)
     np.testing.assert_allclose(observed, rs.OBSERVED_DC_MPS[[0, 1, -1]])
-    sine = {**rs.ZERO_KNOBS, "dc_sinusoid_mps": 0.01, "dc_sinusoid_phase_rad": 0.0}
-    t = 20000.0 + 3600.0 * np.array([0.0, rs.M2_PERIOD_H / 2])
-    np.testing.assert_allclose(rs.dc_series_mps(t, sine, 0), [0.01, -0.01])
-
-
-def test_m2_current_rotates_clockwise_with_constant_speed():
-    t = 20000.0 + 3600.0 * np.array([0.0, rs.M2_PERIOD_H / 4])
-    knobs = {**rs.ZERO_KNOBS, "current_m2_mps": 0.02, "current_m2_phase_rad": 0.0}
-    current = rs.current_en_mps(t, knobs, 0)
-    np.testing.assert_allclose(current, [[0.02, 0.0], [0.0, -0.02]], atol=1e-15)
 
 
 def test_gauss_markov_sd_and_correlation_time():
@@ -75,27 +65,37 @@ def test_gauss_markov_sd_and_correlation_time():
     assert abs(lagged - np.exp(-1)) < 0.1
 
 
-def test_hourglass_keeps_speed_and_balance():
-    centre = np.array([100.0, -200.0])
-    hourglass, _ = rs.track_en_m("hourglass", 61201, centre)  # the Bermuda length
-    step = np.linalg.norm(np.diff(hourglass, axis=0), axis=1)
+def test_cross_pings_only_on_its_diagonals():
+    position, heading, pinging = rs.cross_track(61201)  # the Bermuda length
+    step = np.linalg.norm(np.diff(position, axis=0), axis=1)
     np.testing.assert_allclose(np.median(step), rs.TRACK_SPEED_MPS)
-    offset = hourglass - centre
-    assert np.all(np.abs(offset) <= rs.HOURGLASS_HALF_SIZE_M + 1e-6)
-    # Two whole loops: every quadrant gets the same share of the survey.
-    quadrant_counts = np.unique(np.sign(offset), axis=0, return_counts=True)[1]
-    assert quadrant_counts.min() > 0.99 * quadrant_counts.max()
+    assert np.all(np.abs(position) <= rs.CROSS_HALF_SIZE_M + 1e-6)
+    east, north = position[pinging].T
+    np.testing.assert_allclose(np.abs(east), np.abs(north), atol=1e-6)
+    np.testing.assert_allclose(np.abs(np.sin(2 * heading[pinging])), 1.0)
+    # Silent edges: the top and bottom, sailed west.
+    edges = position[~pinging]
+    np.testing.assert_allclose(np.abs(edges[:, 1]), rs.CROSS_HALF_SIZE_M, atol=1e-6)
+    np.testing.assert_allclose(heading[~pinging], -np.pi / 2)
+    # Two whole loops: each diagonal half is sailed equally often, and the
+    # diagonals take sqrt(2) / (1 + sqrt(2)) of the time.
+    quadrant_counts = np.unique(np.sign(position[pinging]), axis=0, return_counts=True)
+    assert quadrant_counts[1].min() > 0.99 * quadrant_counts[1].max()
+    assert pinging.mean() == pytest.approx(np.sqrt(2) / (1 + np.sqrt(2)), abs=0.01)
 
 
-def test_geometry_cells_and_summary_table(tmp_path):
-    cells = [name for name, _, _ in ens.experiment_cells("geometry")]
-    assert cells == [
-        f"{track}_{lever}"
-        for track in ("bermuda", "hourglass")
-        for lever in ("lever_fixed", "lever_free")
-    ]
+def test_coverage_cells_carry_track_and_ocean_model_and_summary_table(tmp_path):
+    cells = ens.experiment_cells("coverage", "hycom", "cross")
+    names = [name for name, _, _ in cells]
+    assert names[0] == "observed_lever_fixed_hycom_cross"
+    assert all(name.endswith("_hycom_cross") for name in names)
+    assert all(knobs["track"] == "cross" for _, knobs, _ in cells)
+    assert all(knobs["current_mps"] == (0.015, -0.111) for _, knobs, _ in cells)
+    assert ens.run_label() == ""
+    with pytest.raises(ValueError):
+        ens.experiment_cells("coverage", "glorys", "hourglass")
     rows = {
-        "cell": ["hourglass_lever_fixed"] * 3,
+        "cell": ["random_lever_fixed_cross"] * 3,
         "DOG": [3, 3, 3],
         "failed": ["", "", "diverged"],
         "wrong_second": [0, 0, 0],
@@ -106,7 +106,7 @@ def test_geometry_cells_and_summary_table(tmp_path):
         "N_sd_ar1_cm": [1.0, 1.0, 1.0],
         "U_sd_ar1_cm": [1.0, 3.0, 1.0],
     }
-    path = tmp_path / "geometry.csv"
+    path = tmp_path / "coverage_cross.csv"
     ens.pd.DataFrame(rows).to_csv(path, index=False)
     row = ens.summary_table(path).iloc[0]
     assert (row["n"], row["n_excluded"]) == (2, 1)
@@ -115,19 +115,21 @@ def test_geometry_cells_and_summary_table(tmp_path):
     assert row["horizontal_rms_cm"] == pytest.approx(np.sqrt((25 + 1) / 2))
     assert row["horizontal_coverage_95"] == pytest.approx(0.5)
     assert row["vertical_coverage_95"] == pytest.approx(0.5)
-    assert (tmp_path / "geometry_summary.csv").exists()
+    assert (tmp_path / "coverage_cross_summary.csv").exists()
 
 
 def test_merge_task_csvs_joins_tasks_and_rejects_repeats(tmp_path, monkeypatch):
     monkeypatch.setattr(ens, "OUTPUT_DIR", tmp_path)
-    row = {"cell": "hourglass_lever_fixed", "DOG": 3, "E_err_cm": 1.0}
-    ens.pd.DataFrame([{**row, "seed": 0}]).to_csv(tmp_path / "geometry.csv")
-    ens.pd.DataFrame([{**row, "seed": 1}]).to_csv(tmp_path / "geometry_seed0001.csv")
-    merged = ens.pd.read_csv(ens.merge_task_csvs("geometry"))
+    row = {"cell": "random_lever_fixed_cross", "DOG": 3, "E_err_cm": 1.0}
+    ens.pd.DataFrame([{**row, "seed": 0}]).to_csv(tmp_path / "coverage_cross.csv")
+    task = tmp_path / "coverage_cross_seed0001.csv"
+    ens.pd.DataFrame([{**row, "seed": 1}]).to_csv(task)
+    merged = ens.pd.read_csv(ens.merge_task_csvs("coverage", track="cross"))
     assert list(merged["seed"]) == [0, 1]
-    ens.pd.DataFrame([{**row, "seed": 0}]).to_csv(tmp_path / "geometry_seed0002.csv")
+    repeat = tmp_path / "coverage_cross_seed0002.csv"
+    ens.pd.DataFrame([{**row, "seed": 0}]).to_csv(repeat)
     with pytest.raises(ValueError):
-        ens.merge_task_csvs("geometry")
+        ens.merge_task_csvs("coverage", track="cross")
 
 
 @pytest.mark.parametrize(
@@ -138,6 +140,7 @@ def test_merge_task_csvs_joins_tasks_and_rejects_repeats(tmp_path, monkeypatch):
         {"current_mps": (0.1, 0.0, 0.0)},
         {"timing_noise_s": -1e-6},
         {"dropouts": "random"},
+        {"track": "hourglass"},
         {"gnss_common_tau_s": 0.0},
     ],
 )
@@ -153,13 +156,25 @@ def test_zero_knobs_reproduce_bermuda_trajectory():
     )
 
     table = _table()
-    knobs = {"timing_noise_s": 2e-5, "position_noise_m": 0.02}
-    out = rs.realistic_synthetic(3, knobs, 7, *table)
+    out = rs.realistic_synthetic(3, {"timing_noise_s": 2e-5}, 7, *table)
     np.random.seed([7, 3])
-    expected = bermuda_trajectory(2e-5, 0.02, 0.0, 0.0, *table, DOG_num=3)
+    expected = bermuda_trajectory(2e-5, 0.0, 0.0, 0.0, *table, DOG_num=3)
     for got, want in zip(out[:5], expected, strict=True):
         np.testing.assert_array_equal(got, want)
     assert out[5]["delay_s"] == {}
+
+
+@needs_data
+@pytest.mark.slow
+def test_cross_survey_drops_the_edge_pings():
+    table = _table()
+    CDOG_data, _, GPS_Coordinates, GPS_data, _, truth = rs.realistic_synthetic(
+        4, {"track": "cross"}, 0, *table
+    )
+    pinging = rs.cross_track(len(GPS_data))[2]
+    np.testing.assert_array_equal(truth["keep"], pinging)
+    assert len(CDOG_data) == pinging.sum()
+    assert len(GPS_Coordinates) == len(GPS_data)  # the ship's GNSS keeps every epoch
 
 
 @needs_data
@@ -190,50 +205,30 @@ def test_knobs_act_as_documented():
     assert abs(keep.mean() - 46221 / 59992) < 0.01
 
 
-@pytest.mark.parametrize(
-    "amplitudes, speed, gradient, m2",
-    [
-        ("guess", 0.03, 0.005, 0.02),
-        ("models_low", 0.03, 0.0026, 0.009),
-        ("models_high", 0.11, 0.008, 0.009),
-    ],
-)
-def test_amplitude_sets_set_current_gradient_and_tide(amplitudes, speed, gradient, m2):
-    knobs = ens.with_random_directions(ens.full_preset("random", amplitudes), seed=3)
-    assert set(knobs) <= set(rs.ZERO_KNOBS)
-    assert np.linalg.norm(knobs["current_mps"]) == pytest.approx(speed)
-    assert np.linalg.norm(knobs["dc_gradient_mps_per_km"]) == pytest.approx(gradient)
-    assert knobs["current_m2_mps"] == m2
-
-
-def test_amplitude_cells_are_labelled_and_budget_groups_follow_the_set():
-    guess = ens.experiment_cells("budget")
-    high = ens.experiment_cells("budget", "models_high")
-    assert [name + "_models_high" for name, _, _ in guess] == [n for n, _, _ in high]
-    cells = {name: knobs for name, knobs, _ in high}
-    only_current = cells["random_only_current_steady_models_high"]
-    knobs = ens.with_random_directions(only_current, seed=0)
-    assert np.linalg.norm(knobs["current_mps"]) == pytest.approx(0.11)
-    with pytest.raises(KeyError):
-        ens.experiment_cells("budget", "models_middle")
+def test_presets_are_valid_knobs_with_both_ocean_models():
+    for preset in ens.PRESETS:
+        for model in ens.OCEAN_MODELS:
+            rs.check_knobs(ens.full_preset(preset, model))
+    budget = {name: knobs for name, knobs, _ in ens.experiment_cells("budget")}
+    assert set(budget["random_only_current"]) == {"current_mps", "track"}
 
 
 def test_synthetic_mcmc_budget_knobs(monkeypatch):
-    """Budget runs: the floor plus one group, same directions as the full preset."""
+    """Budget runs: the floor plus one group, as in the full preset."""
     from Inversion_Workflow.Synthetic import Realistic_Synthetic_MCMC as sm
 
     monkeypatch.setattr(sm, "ONLY", None)
-    full = sm.survey_knobs(3)
-    monkeypatch.setattr(sm, "ONLY", "current_steady")
-    knobs = sm.survey_knobs(3)
+    full = sm.survey_knobs()
+    monkeypatch.setattr(sm, "ONLY", "current")
+    knobs = sm.survey_knobs()
     assert knobs["current_mps"] == full["current_mps"]
     assert knobs["dropouts"] == "real_pattern" and knobs["timing_noise_s"] > 0
     assert "dc_series" not in knobs
     monkeypatch.setattr(sm, "ONLY", "esv_profile")
-    assert set(sm.survey_knobs(3)) == {"timing_noise_s", "dropouts", "track"}
+    assert set(sm.survey_knobs()) == {"timing_noise_s", "dropouts", "track"}
     monkeypatch.setattr(sm, "ONLY", "transmit")
     with pytest.raises(ValueError, match="SYN_ONLY"):
-        sm.survey_knobs(3)
+        sm.survey_knobs()
 
 
 def test_survey_rows_report_error_width_and_coverage():

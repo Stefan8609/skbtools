@@ -3,8 +3,9 @@
 Each realization generates DOGs 1, 3 and 4 from one seed and inverts each DOG for
 position, time bias, one dc and optionally drift, with the lever arm fixed or free.
 Position errors (ENU, cm), formal sds, clock and dc estimates and residual
-statistics go to ``OUTPUT_DIR/<experiment>.csv`` (one row per realization and DOG)
-and one npz per realization. Set ``EXPERIMENT`` (see ``experiment_cells``) and run.
+statistics go to ``OUTPUT_DIR/<experiment><label>.csv`` (one row per realization and
+DOG) and one npz per realization, ``<label>`` naming the ocean model and track when
+they are not the defaults (``run_label``). Set the config block and run.
 """
 
 import csv
@@ -36,8 +37,9 @@ from Inversion_Workflow.Synthetic.Realistic_Synthetic import (
 )
 
 # Config
-EXPERIMENT = "coverage"
-AMPLITUDE_SET = "guess"  # key of AMPLITUDES: "guess" | "models_low" | "models_high"
+EXPERIMENT = "coverage"  # see experiment_cells
+OCEAN_MODEL = "glorys"  # key of OCEAN_MODELS
+TRACK = "bermuda"  # "bermuda" | "cross"
 N_REALIZATIONS = 10
 FIRST_SEED = 0
 N_WORKERS = 10
@@ -55,103 +57,82 @@ START_POSITION_SD_M = 20.0
 LEVER_START_SD_M = 0.3
 OUTPUT_DIR = gps_output_path("Realistic_Synthetic")
 
-# Amplitudes of the sources the acoustic data cannot constrain: "guess", or the
-# range of ocean models at the site on 16 June 2020 (GLORYS12, HYCOM, HAMTIDE11a).
-AMPLITUDES = {
-    "guess": {
-        "current_speed_mps": 0.03,
-        "gradient_mps_per_km": 0.005,
-        "current_m2_mps": 0.02,
+# The sources the acoustic data cannot constrain, from two ocean models at the site
+# on 16 June 2020: depth-mean current (E, N m/s) and the plane-fit horizontal
+# gradient of the ESV (E, N m/s per km; HYCOM the mean of 00 and 12 UTC). The models
+# agree on direction and differ 3-4x in size, so they bracket the current.
+OCEAN_MODELS = {
+    "glorys": {
+        "current_mps": (0.016, -0.026),
+        "dc_gradient_mps_per_km": (-0.0027, 0.0007),
     },
-    "models_low": {
-        "current_speed_mps": 0.030,
-        "gradient_mps_per_km": 0.0026,
-        "current_m2_mps": 0.009,
-    },
-    "models_high": {
-        "current_speed_mps": 0.11,
-        "gradient_mps_per_km": 0.008,
-        "current_m2_mps": 0.009,
+    "hycom": {
+        "current_mps": (0.015, -0.111),
+        "dc_gradient_mps_per_km": (-0.0067, -0.0051),
     },
 }
 COMMON = {
-    "offset_s": 1991.01236648,
     "drift_rate_s_per_s": 1e-9,  # CSAC frequency offsets are 1e-10 to 1e-9
     "transmit_delay_s": 30e-6,  # tens of microseconds
     "gnss_common_sd_m": (0.02, 0.02, 0.05),  # kinematic PPP; guess
     "gnss_common_tau_s": 1800.0,
-    # The real antenna misfit: iid antenna noise of the same size per axis is
-    # larger than the real one and biases the lever arm's vertical component.
-    "gnss_relative": "real_misfit_shifted",
+    "gnss_relative": "real_misfit",
     "timing_noise_s": 20e-6,  # receive side
     "dropouts": "real_pattern",
 }
 PRESETS = {
     # dc(t) shaped like our own estimate.
     "observed": {**COMMON, "dc_series": "observed"},
-    # dc(t) as a random walk with the increment size and M2 level of the observed
-    # series, plus a lateral gradient.
+    # dc(t) as a random walk with the increment size of the observed series.
     "random": {
         **COMMON,
         "dc_series": "random_walk",
         "dc_random_walk_mps_per_sqrt_h": 0.023,
-        "dc_sinusoid_mps": 0.010,
     },
 }
 # Knob groups for the error budget: switched on alone, or off from the full preset.
-# "gradient_mps_per_km" and "current_speed_mps" are sizes that
-# ``with_random_directions`` turns into the knobs of the same source.
 BUDGET_GROUPS = {
     "dc_series": ("dc_series", "dc_random_walk_mps_per_sqrt_h"),
-    "dc_sinusoid": ("dc_sinusoid_mps",),
-    "dc_gradient": ("gradient_mps_per_km",),
-    "current_steady": ("current_speed_mps",),
-    "current_m2": ("current_m2_mps",),
+    "dc_gradient": ("dc_gradient_mps_per_km",),
+    "current": ("current_mps",),
     "clock_drift": ("drift_rate_s_per_s",),
     "transmit_delay": ("transmit_delay_s",),
     "gnss_common": ("gnss_common_sd_m",),
-    "gnss_relative": ("gnss_relative", "position_noise_m"),
+    "gnss_relative": ("gnss_relative",),
     "timing_noise": ("timing_noise_s",),
     "dropouts": ("dropouts",),
 }
 
 
-def with_random_directions(knobs, seed):
-    """Point a "current_speed_mps" and a "gradient_mps_per_km" in directions drawn
-    from seed, as the ``current_mps`` and ``dc_gradient_mps_per_km`` knobs."""
-    rng = np.random.default_rng([seed, 1000])
-    current_dir, gradient_dir = rng.uniform(0.0, 2 * np.pi, 2)
-    knobs = dict(knobs)
-    if "current_speed_mps" in knobs:
-        east_north = np.array([np.sin(current_dir), np.cos(current_dir)])
-        knobs["current_mps"] = tuple(knobs.pop("current_speed_mps") * east_north)
-    if "gradient_mps_per_km" in knobs:
-        east_north = np.array([np.sin(gradient_dir), np.cos(gradient_dir)])
-        size = knobs.pop("gradient_mps_per_km")
-        knobs["dc_gradient_mps_per_km"] = tuple(size * east_north)
-    return knobs
+def full_preset(name, ocean_model="glorys"):
+    """Knobs of preset ``name`` with the current and gradient of ``ocean_model``."""
+    return {**PRESETS[name], **OCEAN_MODELS[ocean_model]}
 
 
-def full_preset(name, amplitudes="guess"):
-    """Preset knobs plus the AMPLITUDES set (the gradient only for "random")."""
-    knobs = {**PRESETS[name], **AMPLITUDES[amplitudes]}
-    if name != "random":
-        del knobs["gradient_mps_per_km"]
-    return knobs
-
-
-def preset_group_knobs(preset, group, amplitudes="guess"):
+def preset_group_knobs(preset, group, ocean_model="glorys"):
     """Knobs of one budget group, taken from the full preset."""
-    full = full_preset(preset, amplitudes)
+    full = full_preset(preset, ocean_model)
     return {key: full[key] for key in BUDGET_GROUPS[group] if key in full}
 
 
-def experiment_cells(experiment, amplitudes="guess"):
+def run_label(ocean_model="glorys", track="bermuda"):
+    """Suffix of cell and file names: "" for GLORYS on the Bermuda track."""
+    if ocean_model not in OCEAN_MODELS or track not in ("bermuda", "cross"):
+        raise ValueError(
+            f"ocean_model must be one of {list(OCEAN_MODELS)} and track 'bermuda' or "
+            f"'cross'; got {ocean_model!r}, {track!r}"
+        )
+    return ("" if ocean_model == "glorys" else f"_{ocean_model}") + (
+        "" if track == "bermuda" else f"_{track}"
+    )
+
+
+def experiment_cells(experiment, ocean_model="glorys", track="bermuda"):
     """List of (cell name, knobs, inversion settings) for an experiment.
 
-    ``amplitudes`` picks the AMPLITUDES set of the preset-based experiments; a set
-    other than "guess" is appended to every cell name. The "currents" sweep
-    ignores it.
+    ``ocean_model`` sets the current and gradient of the preset-based experiments
+    (the "currents" sweep sets its own); every cell sails ``track``. Cell names end
+    in ``run_label``.
     """
     lever_fixed = {"lever": "lever_fixed", "clock_drift": False}
     cells = []
@@ -161,15 +142,13 @@ def experiment_cells(experiment, amplitudes="guess"):
                 for drift in (False, True):
                     name = f"{preset}_{lever}" + ("_drift" if drift else "")
                     settings = {"lever": lever, "clock_drift": drift}
-                    cells.append((name, full_preset(preset, amplitudes), settings))
+                    cells.append((name, full_preset(preset, ocean_model), settings))
     elif experiment == "budget":
         for preset in PRESETS:
-            knobs = full_preset(preset, amplitudes)
+            knobs = full_preset(preset, ocean_model)
             cells.append((f"{preset}_all", knobs, lever_fixed))
             for group in BUDGET_GROUPS:
-                alone = preset_group_knobs(preset, group, amplitudes)
-                if not alone:
-                    continue
+                alone = preset_group_knobs(preset, group, ocean_model)
                 cells.append((f"{preset}_only_{group}", alone, lever_fixed))
                 without = {key: v for key, v in knobs.items() if key not in alone}
                 cells.append((f"{preset}_without_{group}", without, lever_fixed))
@@ -177,19 +156,13 @@ def experiment_cells(experiment, amplitudes="guess"):
                 if group in ("clock_drift", "dc_series"):
                     drift = {"lever": "lever_fixed", "clock_drift": True}
                     cells.append((f"{preset}_only_{group}_drift", alone, drift))
-    elif experiment == "geometry":
-        for track in ("bermuda", "hourglass"):
-            for lever in ("lever_fixed", "lever_free"):
-                knobs = {**full_preset("random", amplitudes), "track": track}
-                settings = {"lever": lever, "clock_drift": False}
-                cells.append((f"{track}_{lever}", knobs, settings))
     elif experiment == "halfsplit":
         # Each half of the survey inverted alone, as the real-data half-split: is
         # the half-to-half spread a fair measure of the error?
         for preset in PRESETS:
             for half in (1, 2):
                 settings = {"lever": "lever_free", "clock_drift": False, "half": half}
-                knobs = full_preset(preset, amplitudes)
+                knobs = full_preset(preset, ocean_model)
                 cells.append((f"{preset}_half{half}", knobs, settings))
             # Alternating 15-min blocks, as the real-data ar1_common30_alt15a/b runs.
             for parity, name in ((0, "a"), (1, "b")):
@@ -198,7 +171,7 @@ def experiment_cells(experiment, amplitudes="guess"):
                     "clock_drift": False,
                     "alt_block": (ALT_BLOCK_S, parity),
                 }
-                knobs = full_preset(preset, amplitudes)
+                knobs = full_preset(preset, ocean_model)
                 cells.append((f"{preset}_alt15{name}", knobs, settings))
     elif experiment == "currents":
         for speed in (0.0, 0.02, 0.05, 0.10):
@@ -211,9 +184,8 @@ def experiment_cells(experiment, amplitudes="guess"):
                 cells.append((name, {"current_mps": current}, lever_fixed))
     else:
         raise ValueError(f"unknown experiment {experiment!r}")
-    if amplitudes != "guess":
-        cells = [(f"{name}_{amplitudes}", knobs, st) for name, knobs, st in cells]
-    return cells
+    label = run_label(ocean_model, track)
+    return [(name + label, {**knobs, "track": track}, st) for name, knobs, st in cells]
 
 
 def load_table(name):
@@ -338,7 +310,6 @@ def run_realization(task):
     experiment, cell, knobs, settings, seed = task
     tables_gen = load_table(GENERATION_TABLE)
     tables_inv = load_table(INVERSION_TABLE)
-    knobs = with_random_directions(knobs, seed)
     to_enu = enu_rotation()
     rows, arrays = [], {}
     for DOG_num in DOGS:
@@ -420,14 +391,14 @@ def run_realization(task):
     return rows
 
 
-def merge_task_csvs(experiment, amplitudes="guess"):
+def merge_task_csvs(experiment, ocean_model="glorys", track="bermuda"):
     """Join the per-task CSVs of a slurm array run into ``<name>_all.csv``.
 
     Reads ``<name>.csv`` (task 0) and every ``<name>_seed*.csv`` in ``OUTPUT_DIR``,
-    ``<name>`` being the experiment plus the amplitude label. Raises if a (cell,
-    seed, DOG) appears twice. Returns the path of the merged file.
+    ``<name>`` being the experiment plus ``run_label``. Raises if a (cell, seed,
+    DOG) appears twice. Returns the path of the merged file.
     """
-    name = experiment + ("" if amplitudes == "guess" else f"_{amplitudes}")
+    name = experiment + run_label(ocean_model, track)
     paths = [OUTPUT_DIR / f"{name}.csv"] + sorted(OUTPUT_DIR.glob(f"{name}_seed*.csv"))
     data = pd.concat([pd.read_csv(path) for path in paths], ignore_index=True)
     repeated = data.duplicated(["cell", "seed", "DOG"])
@@ -493,20 +464,24 @@ GIT_COMMIT = git_commit()
 
 
 def run_experiment(
-    experiment, n_realizations, first_seed=0, n_workers=N_WORKERS, amplitudes="guess"
+    experiment,
+    n_realizations,
+    first_seed=0,
+    n_workers=N_WORKERS,
+    ocean_model="glorys",
+    track="bermuda",
 ):
     """Run every cell of an experiment over seeds; write the CSV; return the rows."""
     tasks = [
         (experiment, cell, knobs, settings, seed)
-        for cell, knobs, settings in experiment_cells(experiment, amplitudes)
+        for cell, knobs, settings in experiment_cells(experiment, ocean_model, track)
         for seed in range(first_seed, first_seed + n_realizations)
     ]
     with Pool(n_workers) as pool:
         rows = [row for result in pool.imap(run_realization, tasks) for row in result]
     columns = list(dict.fromkeys(key for row in rows for key in row))
-    label = "" if amplitudes == "guess" else f"_{amplitudes}"
     suffix = f"_seed{first_seed:04d}" if first_seed else ""
-    path = OUTPUT_DIR / f"{experiment}{label}{suffix}.csv"
+    path = OUTPUT_DIR / f"{experiment}{run_label(ocean_model, track)}{suffix}.csv"
     with open(path, "w", newline="") as file:
         writer = csv.DictWriter(file, fieldnames=columns)
         writer.writeheader()
@@ -524,5 +499,8 @@ if __name__ == "__main__":
     task = int(os.environ.get("SLURM_ARRAY_TASK_ID", "0"))
     first_seed = FIRST_SEED + task * n_realizations
     n_workers = int(os.environ.get("RS_WORKERS", N_WORKERS))
-    amplitudes = os.environ.get("RS_AMPLITUDES", AMPLITUDE_SET)
-    run_experiment(experiment, n_realizations, first_seed, n_workers, amplitudes)
+    ocean_model = os.environ.get("RS_OCEAN_MODEL", OCEAN_MODEL)
+    track = os.environ.get("RS_TRACK", TRACK)
+    run_experiment(
+        experiment, n_realizations, first_seed, n_workers, ocean_model, track
+    )

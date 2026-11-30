@@ -1,11 +1,11 @@
 """Realistic synthetic one-way GNSS-A data: ``bermuda_trajectory`` plus six knobs.
 
 The knobs, in the order they act on the data: (1) sound speed dc(t, x) as a time
-series, M2 sinusoid and horizontal gradient; (2) depth-mean current, steady plus M2;
-(3) clock offset, drift and transmit delay; (4) common-mode and per-antenna vessel
-GNSS error; (5) timing noise and the real dropout pattern; (6) the real Bermuda
-track or an idealized one. All knobs are in ``ZERO_KNOBS`` (units in the names) and
-default to off, which reproduces ``bermuda_trajectory`` bit for bit.
+series and a horizontal gradient; (2) a steady depth-mean current; (3) clock offset,
+drift and transmit delay; (4) common-mode and per-antenna vessel GNSS error; (5)
+timing noise and the real dropout pattern; (6) the real Bermuda track or a cross.
+All knobs are in ``ZERO_KNOBS`` (units in the names) and default to off, which
+reproduces ``bermuda_trajectory`` bit for bit.
 
 Times are GPS s; positions local ENU (m) at ``SITE_ORIGIN_ECEF``. Delays are
 positive when sound arrives late; dc adds to the ESV like ``esv_bias``.
@@ -27,7 +27,6 @@ from Inversion_Workflow.Synthetic.Synthetic_Bermuda_Trajectory import (
     bermuda_trajectory,
 )
 
-M2_PERIOD_H = 12.4206
 SITE_ORIGIN_ECEF = CDOG_REFERENCE
 GPS1_TO_TRANSPONDER = np.array([-12.4659, 9.6021, -13.2993])
 CDOG_AUGMENTS = {
@@ -52,24 +51,19 @@ OBSERVED_DC_MPS = 1e-3 * np.array(
 REAL_DOG_OFFSET_S = {1: 1866.016571, 3: 3175.016767, 4: 1939.016699}
 REAL_PAIR_GATE_S = 0.05
 
-# Idealized tracks last as long as the Bermuda survey (61201 s) at its median speed,
-# with 1 Hz pings.
+# The cross lasts as long as the Bermuda survey (61201 s) at its median speed, with
+# 1 Hz pings: the two diagonals of a square centred on the array, sized for two
+# whole loops of diagonal, edge, diagonal, edge. The ship is silent on the edges.
 TRACK_SPEED_MPS = 2.2
-# Hourglass: the Bermuda pattern made symmetric about the array centre (a square
-# with both diagonals), sized for two whole loops.
-HOURGLASS_HALF_SIZE_M = 6970.0
+CROSS_HALF_SIZE_M = 6970.0
 
 ZERO_KNOBS = {
     # 1. Sound speed: dc added to the ESV, m/s, depth-uniform.
     "dc_series": "none",
     "dc_random_walk_mps_per_sqrt_h": 0.0,
-    "dc_sinusoid_mps": 0.0,  # amplitude, M2 period
-    "dc_sinusoid_phase_rad": None,  # None: drawn from the seed
     "dc_gradient_mps_per_km": (0.0, 0.0),  # east, north
-    # 2. Depth-mean current, m/s, east and north.
+    # 2. Steady depth-mean current, m/s, east and north.
     "current_mps": (0.0, 0.0),
-    "current_m2_mps": 0.0,  # amplitude of a circular, clockwise M2 tidal current
-    "current_m2_phase_rad": None,
     # 3. Clock and transmit side.
     "offset_s": 1991.01236648,
     "drift_rate_s_per_s": 0.0,
@@ -78,7 +72,6 @@ ZERO_KNOBS = {
     "gnss_common_sd_m": (0.0, 0.0, 0.0),  # east, north, up
     "gnss_common_tau_s": 1800.0,
     "gnss_relative": "none",
-    "position_noise_m": 0.0,  # iid per antenna and axis
     # 5. Detection.
     "timing_noise_s": 0.0,
     "dropouts": "none",
@@ -87,15 +80,13 @@ ZERO_KNOBS = {
 }
 KNOB_CHOICES = {
     "dc_series": ("none", "random_walk", "observed"),
-    "gnss_relative": ("none", "real_misfit", "real_misfit_shifted"),
+    "gnss_relative": ("none", "real_misfit"),
     "dropouts": ("none", "real_pattern"),
-    "track": ("bermuda", "hourglass"),
+    "track": ("bermuda", "cross"),
 }
 # Independent random streams, so switching one knob on leaves the others' draws.
 STREAM = {
     "dc_random_walk": 1,
-    "dc_sinusoid_phase": 2,
-    "current_m2_phase": 3,
     "gnss_common": 4,
     "gnss_relative_shift": 5,
 }
@@ -117,13 +108,7 @@ def check_knobs(knobs):
     ):
         if np.shape(k[name]) != (size,):
             raise ValueError(f"{name} needs {size} values, got {k[name]!r}")
-    for name in (
-        "dc_random_walk_mps_per_sqrt_h",
-        "timing_noise_s",
-        "position_noise_m",
-        "current_m2_mps",
-        "dc_sinusoid_mps",
-    ):
+    for name in ("dc_random_walk_mps_per_sqrt_h", "timing_noise_s"):
         if k[name] < 0:
             raise ValueError(f"{name} must be >= 0, got {k[name]}")
     if np.any(np.asarray(k["gnss_common_sd_m"]) < 0) or k["gnss_common_tau_s"] <= 0:
@@ -151,12 +136,11 @@ def enu_rotation():
 
 
 def dc_series_mps(GPS_data, knobs, seed):
-    """Common dc(t), m/s: a random walk or the observed series, plus an M2 sinusoid.
+    """Common dc(t), m/s, at ``GPS_data``: a random walk, the observed series or 0.
 
     The random walk starts at 0 and is drawn on a 1 s grid. The observed series is
     piecewise constant on its windows and held at its end values outside them.
     """
-    t_h = (GPS_data - GPS_data[0]) / 3600.0
     dc = np.zeros(len(GPS_data))
     if knobs["dc_series"] == "random_walk":
         rng = np.random.default_rng([seed, STREAM["dc_random_walk"]])
@@ -168,12 +152,6 @@ def dc_series_mps(GPS_data, knobs, seed):
     elif knobs["dc_series"] == "observed":
         window = np.searchsorted(OBSERVED_DC_EDGES_GPS_S, GPS_data, side="right") - 1
         dc += OBSERVED_DC_MPS[np.clip(window, 0, len(OBSERVED_DC_MPS) - 1)]
-    if knobs["dc_sinusoid_mps"] > 0:
-        phase = knobs["dc_sinusoid_phase_rad"]
-        if phase is None:
-            rng = np.random.default_rng([seed, STREAM["dc_sinusoid_phase"]])
-            phase = rng.uniform(0.0, 2 * np.pi)
-        dc += knobs["dc_sinusoid_mps"] * np.cos(2 * np.pi * t_h / M2_PERIOD_H + phase)
     return dc
 
 
@@ -187,23 +165,8 @@ def dc_gradient_mps(transponder_enu, CDOG_enu, gradient_mps_per_km):
     return midpoint_km @ np.asarray(gradient_mps_per_km, dtype=float)
 
 
-def current_en_mps(GPS_data, knobs, seed):
-    """Depth-mean current (n, 2), m/s: steady plus a circular, clockwise M2 part."""
-    current = np.tile(np.asarray(knobs["current_mps"], dtype=float), (len(GPS_data), 1))
-    if knobs["current_m2_mps"] > 0:
-        phase = knobs["current_m2_phase_rad"]
-        if phase is None:
-            rng = np.random.default_rng([seed, STREAM["current_m2_phase"]])
-            phase = rng.uniform(0.0, 2 * np.pi)
-        angle = 2 * np.pi * (GPS_data - GPS_data[0]) / (3600.0 * M2_PERIOD_H) + phase
-        current += knobs["current_m2_mps"] * np.column_stack(
-            (np.cos(angle), -np.sin(angle))
-        )
-    return current
-
-
 def current_delay_s(transponder_enu, CDOG_enu, travel_times, current_mps):
-    """Travel-time change from a depth-mean current, s.
+    """Travel-time change (s) from a depth-mean current ``current_mps`` (E, N m/s).
 
     To first order in u/c, dT = -integral(u . s_hat / c^2 ds) = -(u . dx_h) /
     c_eff^2, with dx_h the horizontal vector from the transducer to the DOG and
@@ -279,32 +242,29 @@ def real_dropout_mask(DOG_num, dz_array, angle_array, esv_matrix):
     return gap < REAL_PAIR_GATE_S
 
 
-def track_en_m(track, n_epochs, centre_en_m):
-    """Ship (GPS1) east, north positions (n, 2), m, and heading (rad from north).
+def cross_track(n_epochs):
+    """Ship (GPS1) path of the cross at 1 Hz, relative to its centre.
 
-    ``"hourglass"``: the square +-``HOURGLASS_HALF_SIZE_M``, sailed from the
-    south-west corner diagonally to the north-east, west along the top, diagonally
-    to the south-east and west along the bottom.
-    The path is sailed at ``TRACK_SPEED_MPS`` and repeated to fill the survey.
+    The square +-``CROSS_HALF_SIZE_M`` is sailed at ``TRACK_SPEED_MPS`` from the
+    south-west corner diagonally to the north-east, west along the top edge,
+    diagonally to the south-east and west along the bottom edge, repeated to fill
+    the survey. Returns east, north (n, 2) m, heading (n,) rad from north, and
+    ``pinging`` (n,) bool, true on the diagonals.
     """
-    if track != "hourglass":
-        raise ValueError(f"track must be 'hourglass', got {track!r}")
-    a = HOURGLASS_HALF_SIZE_M
+    a = CROSS_HALF_SIZE_M
     vertices = np.array([(-a, -a), (a, a), (-a, a), (a, -a), (-a, -a)], dtype=float)
-    segment = np.linalg.norm(np.diff(vertices, axis=0), axis=1)
-    along = np.concatenate(([0.0], np.cumsum(segment)))
+    step = np.diff(vertices, axis=0)
+    along = np.concatenate(([0.0], np.cumsum(np.linalg.norm(step, axis=1))))
     s = (TRACK_SPEED_MPS * np.arange(n_epochs)) % along[-1]
     position = np.column_stack(
         (np.interp(s, along, vertices[:, 0]), np.interp(s, along, vertices[:, 1]))
     )
-    step = np.diff(vertices, axis=0)
-    heading = np.arctan2(step[:, 0], step[:, 1])
     leg = np.clip(np.searchsorted(along, s, side="right") - 1, 0, len(step) - 1)
-    return position + centre_en_m, heading[leg]
+    heading = np.arctan2(step[:, 0], step[:, 1])[leg]
+    return position, heading, leg % 2 == 0
 
 
-def idealized_trajectory(
-    track,
+def cross_trajectory(
     time_noise,
     position_noise,
     esv_bias,
@@ -318,11 +278,11 @@ def idealized_trajectory(
     DOG_num=3,
     drift_rate=0.0,
 ):
-    """``bermuda_trajectory`` on an idealized track (same arguments and returns).
+    """``bermuda_trajectory`` on the cross (same arguments and returns).
 
-    The ship sails ``track`` (see ``track_en_m``) with 1 Hz pings for as long as the
-    Bermuda survey, centred on the three DOGs, so the DOGs of one survey share one
-    track. GPS1 keeps its real height (heave, tide) and the vessel its real
+    The ship sails ``cross_track`` for as long as the Bermuda survey, centred on the
+    three DOGs, so the DOGs of one survey share one track; every epoch is returned,
+    edges included. GPS1 keeps its real height (heave, tide) and the vessel its real
     roll and pitch, with the yaw turned so the body x axis follows the track. The
     travel times, clock and noise follow ``bermuda_trajectory`` line for line.
     """
@@ -337,7 +297,8 @@ def idealized_trajectory(
 
     to_enu = enu_rotation()
     centre_enu = np.mean([to_enu @ CDOG_AUGMENTS[d] for d in CDOG_AUGMENTS], axis=0)
-    position_en, heading = track_en_m(track, n, centre_enu[:2])
+    position_en, heading, _ = cross_track(n)
+    position_en = position_en + centre_enu[:2]
     real_index = np.arange(n) % len(real)
     gps1_up = ((real[:, 0, :] - SITE_ORIGIN_ECEF) @ to_enu.T)[real_index, 2]
     body_to_enu = np.einsum("ij,njk->nik", to_enu, rotations[real_index])
@@ -380,16 +341,16 @@ def realistic_synthetic(DOG_num, knobs, seed, dz_array, angle_array, esv_matrix)
     """Synthetic data for one DOG with the obstacles switched on in ``knobs``.
 
     ``knobs`` overrides entries of ``ZERO_KNOBS``. ``seed`` (int >= 0) fixes every
-    draw: timing and iid antenna noise come from ``np.random.seed([seed, DOG_num])``;
-    the ocean, the ship's GNSS error and the tidal phases come from streams of
-    ``seed`` alone, so the three DOGs of one survey share them.
+    draw: timing noise comes from ``np.random.seed([seed, DOG_num])``; dc(t) and
+    the ship's GNSS error come from streams of ``seed`` alone, so the three DOGs of
+    one survey share them.
 
     Returns ``(CDOG_data, CDOG, GPS_Coordinates, GPS_data, transponder_coordinates,
     truth)``, the first five as in ``bermuda_trajectory``. ``truth`` holds the lever
     arm, the clock offset (dt, s) and drift, and, per GPS epoch before
     dropouts (``GPS_data_all``, equal to ``GPS_data``): each obstacle's travel-time
     contribution (``delay_s``), dc (m/s), the common GNSS error (m, ENU) and
-    ``keep``, the pings the DOG received.
+    ``keep``, the pings the DOG received (none on the edges of the cross).
     """
     k = check_knobs(knobs)
     if DOG_num not in CDOG_AUGMENTS:
@@ -397,10 +358,10 @@ def realistic_synthetic(DOG_num, knobs, seed, dz_array, angle_array, esv_matrix)
             f"DOG_num must be one of {sorted(CDOG_AUGMENTS)}, got {DOG_num}"
         )
 
-    # Baseline generator: geometry, travel times, clock, iid timing and antenna noise.
+    # Baseline generator: geometry, travel times, clock and iid timing noise.
     np.random.seed([seed, DOG_num])
     tables = (dz_array, angle_array, esv_matrix)
-    paper_args = (k["timing_noise_s"], k["position_noise_m"], 0.0, 0.0, *tables)
+    paper_args = (k["timing_noise_s"], 0.0, 0.0, 0.0, *tables)
     paper_kwargs = {
         "offset": k["offset_s"],
         "gps1_to_transponder": GPS1_TO_TRANSPONDER,
@@ -410,7 +371,7 @@ def realistic_synthetic(DOG_num, knobs, seed, dz_array, angle_array, esv_matrix)
     if k["track"] == "bermuda":
         data = bermuda_trajectory(*paper_args, **paper_kwargs)
     else:
-        data = idealized_trajectory(k["track"], *paper_args, **paper_kwargs)
+        data = cross_trajectory(*paper_args, **paper_kwargs)
     CDOG_data, CDOG, GPS_Coordinates, GPS_data, transponder = data
     n = len(GPS_data)
     to_enu = enu_rotation()
@@ -432,7 +393,7 @@ def realistic_synthetic(DOG_num, knobs, seed, dz_array, angle_array, esv_matrix)
         delay_s["sound_speed"] = perturbed - travel_times
 
     # 2. Depth-mean current.
-    current = current_en_mps(GPS_data, k, seed)
+    current = np.asarray(k["current_mps"], dtype=float)
     if np.any(current != 0):
         delay_s["current"] = current_delay_s(
             transponder_enu, CDOG_enu, travel_times, current
@@ -455,20 +416,21 @@ def realistic_synthetic(DOG_num, knobs, seed, dz_array, angle_array, esv_matrix)
             GPS_data, k["gnss_common_sd_m"], k["gnss_common_tau_s"], rng
         )
         GPS_Coordinates = GPS_Coordinates + (gnss_common_enu @ to_enu)[:, None, :]
-    if k["gnss_relative"] != "none":
+    if k["gnss_relative"] == "real_misfit":
+        # The real misfit series, started at an epoch drawn from the seed.
         real, rigid, _, _ = real_vessel(DOG_num)
-        lag = 0
-        if k["gnss_relative"] == "real_misfit_shifted":
-            rng = np.random.default_rng([seed, STREAM["gnss_relative_shift"]])
-            lag = int(rng.integers(0, len(real)))
+        rng = np.random.default_rng([seed, STREAM["gnss_relative_shift"]])
+        lag = int(rng.integers(0, len(real)))
         index = (np.arange(n) + lag) % len(real)
         GPS_Coordinates = GPS_Coordinates + (real - rigid)[index]
 
-    # 5. Dropped arrivals.
+    # 5. Dropped arrivals, and no pings on the edges of the cross.
     keep = np.ones(n, dtype=bool)
     if k["dropouts"] == "real_pattern":
         received = real_dropout_mask(DOG_num, *tables)
         keep = received[np.arange(n) % len(received)]
+    if k["track"] == "cross":
+        keep &= cross_track(n)[2]
     CDOG_data = CDOG_data[keep]
 
     truth = {

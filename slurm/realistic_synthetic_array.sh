@@ -1,29 +1,16 @@
 #!/bin/bash
 # Realistic synthetic ensembles: one block of seeds per array task.
 #
-# RS_EXPERIMENT picks an experiment of experiment_cells() in
-# src/Inversion_Workflow/Synthetic/Realistic_Synthetic_Ensemble.py (budget, coverage,
-# geometry, halfsplit, currents). Task i runs seeds
-# [i * RS_SEEDS_PER_TASK, (i + 1) * RS_SEEDS_PER_TASK) of every cell on
-# RS_WORKERS cores and writes
-# Bermuda_Data/Output/Realistic_Synthetic/<experiment>_seed<first>.csv plus one npz
-# per realization (task 0 writes <experiment>.csv). Merge and summarize afterwards,
-# from the repository root:
-#   PYTHONPATH=src python -c "from Inversion_Workflow.Synthetic.Realistic_Synthetic_Ensemble \
-#       import merge_task_csvs, summary_table; print(summary_table(merge_task_csvs('geometry')))"
-# which writes <experiment>_all.csv and <experiment>_all_summary.csv.
-#
-# Submit from the repository root, e.g. 1000 coverage realizations as 20 tasks:
-#   sbatch --array=0-19 --export=ALL,RS_EXPERIMENT=coverage,RS_SEEDS_PER_TASK=50 \
-#       slurm/realistic_synthetic_array.sh
-# or 300 geometry surveys (4 cells) as 15 tasks:
-#   sbatch --array=0-14 --export=ALL,RS_EXPERIMENT=geometry,RS_SEEDS_PER_TASK=20 \
-#       slurm/realistic_synthetic_array.sh
-#
-# RS_AMPLITUDES (guess | models_low | models_high) picks the amplitudes of the current,
-# M2 current and ESV gradient (AMPLITUDES in Realistic_Synthetic_Ensemble.py); output
-# files and cell names carry the label unless it is "guess". Add
-# RS_AMPLITUDES=models_high to --export to run the high set.
+# slurm/submit_realistic_synthetic.sh submits every run. RS_EXPERIMENT picks an
+# experiment of experiment_cells() in
+# src/Inversion_Workflow/Synthetic/Realistic_Synthetic_Ensemble.py (coverage,
+# budget, halfsplit, currents), RS_OCEAN_MODEL (glorys | hycom) the current and
+# gradient, RS_TRACK (bermuda | cross) the ship track. Task i runs seeds
+# [i * RS_SEEDS_PER_TASK, (i + 1) * RS_SEEDS_PER_TASK) of every cell on RS_WORKERS
+# cores and writes Bermuda_Data/Output/Realistic_Synthetic/<name>_seed<first>.csv
+# plus one npz per realization (task 0 writes <name>.csv), <name> being the
+# experiment plus "_hycom" and "_cross" when set. The "summary" phase of the
+# submit script merges them into <name>_all.csv and <name>_all_summary.csv.
 #
 # --time: about 3 s per DOG and realization with the lever fixed and up to 15 s
 # with it free (offset search at downsample 10), on one core.
@@ -47,10 +34,11 @@ export NUMBA_NUM_THREADS=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THRE
 export MPLBACKEND=Agg
 export RS_EXPERIMENT="${RS_EXPERIMENT:-coverage}"
 export RS_SEEDS_PER_TASK="${RS_SEEDS_PER_TASK:-50}"
-export RS_AMPLITUDES="${RS_AMPLITUDES:-guess}"
+export RS_OCEAN_MODEL="${RS_OCEAN_MODEL:-glorys}"
+export RS_TRACK="${RS_TRACK:-bermuda}"
 export RS_WORKERS="${SLURM_CPUS_PER_TASK:-10}"
 export PYTHONPATH="$SLURM_SUBMIT_DIR/src"
 
-echo "experiment $RS_EXPERIMENT, amplitudes $RS_AMPLITUDES, task $SLURM_ARRAY_TASK_ID, host $(hostname), commit $(git -C "$SLURM_SUBMIT_DIR" rev-parse --short HEAD)"
+echo "experiment $RS_EXPERIMENT, ocean $RS_OCEAN_MODEL, track $RS_TRACK, task $SLURM_ARRAY_TASK_ID, host $(hostname), commit $(git -C "$SLURM_SUBMIT_DIR" rev-parse --short HEAD)"
 cd "$SLURM_SUBMIT_DIR/src"
 python -u -m Inversion_Workflow.Synthetic.Realistic_Synthetic_Ensemble

@@ -1,10 +1,11 @@
 """The final model on realistic synthetic surveys: accuracy and coverage.
 
-Each seed generates one survey of DOGs 1, 3 and 4 (``PRESET`` on ``TRACK``) and
-samples it with ``RUN_VARIANT`` of ``MCMC_sampler.RUN_VARIANTS``. Only inputs the
-real data supply from outside the sampler are replaced: the ESV table, DOG prior
-centres (truth plus ``PRIOR_CENTER_ERROR_SD_M`` noise), alignment offsets (truth
-rounded to ``OFFSET_ROUND_S``) and DOG 1's vessel positions for all DOGs.
+Each seed generates one survey of DOGs 1, 3 and 4 (``PRESET`` with the current and
+gradient of ``OCEAN_MODEL``, on ``TRACK``) and samples it with ``RUN_VARIANT`` of
+``MCMC_sampler.RUN_VARIANTS``. Only inputs the real data supply from outside the
+sampler are replaced: the ESV table, DOG prior centres (truth plus
+``PRIOR_CENTER_ERROR_SD_M`` noise), alignment offsets (truth rounded to
+``OFFSET_ROUND_S``) and DOG 1's vessel positions for all DOGs.
 
 ``ONLY`` runs one error-budget group over the measurement floor, the floor alone
 ("floor"), or the floor inverted with the wrong-profile ``PROFILE_ERROR_TABLE``
@@ -53,14 +54,13 @@ from Inversion_Workflow.Synthetic.Realistic_Synthetic_Ensemble import (
     full_preset,
     load_table,
     preset_group_knobs,
-    with_random_directions,
 )
 
-# Config. slurm/realistic_synthetic_mcmc_array.sh sets the preset, the track, the
-# variant and the budget group through SYN_PRESET, SYN_TRACK, SYN_RUN and SYN_ONLY.
+# Config. slurm/submit_realistic_synthetic.sh sets these through SYN_PRESET,
+# SYN_OCEAN_MODEL, SYN_TRACK, SYN_RUN and SYN_ONLY.
 PRESET = os.environ.get("SYN_PRESET", "random")  # random | observed
-AMPLITUDE_SET = "guess"  # "guess" | "models_low" | "models_high" (Ensemble AMPLITUDES)
-TRACK = os.environ.get("SYN_TRACK", "bermuda")  # bermuda | hourglass
+OCEAN_MODEL = os.environ.get("SYN_OCEAN_MODEL", "glorys")  # glorys | hycom
+TRACK = os.environ.get("SYN_TRACK", "bermuda")  # bermuda | cross
 RUN_VARIANT = os.environ.get("SYN_RUN", "ar1_common30")
 # None: the full preset. "floor", "esv_profile", or a BUDGET_GROUPS group other
 # than the floor's.
@@ -84,15 +84,15 @@ OUTPUT_DIR = gps_output_path("MCMC_Synthetic")
 
 def run_name():
     """Output folder name of the configured run."""
-    label = "" if AMPLITUDE_SET == "guess" else f"_{AMPLITUDE_SET}"
+    model = "" if OCEAN_MODEL == "glorys" else f"_{OCEAN_MODEL}"
     only = "" if ONLY is None else f"_only_{ONLY}"
-    return f"mcmc_{RUN_VARIANT}_{PRESET}_{TRACK}{only}{label}"
+    return f"mcmc_{RUN_VARIANT}_{PRESET}_{TRACK}{only}{model}"
 
 
-def survey_knobs(seed):
-    """Knobs of the survey of ``seed``: the full preset, or the floor plus ONLY."""
+def survey_knobs():
+    """Knobs of every survey of the run: the full preset, or the floor plus ONLY."""
     if ONLY is None:
-        knobs = full_preset(PRESET, AMPLITUDE_SET)
+        knobs = full_preset(PRESET, OCEAN_MODEL)
     else:
         groups = [group for group in BUDGET_GROUPS if group not in FLOOR_GROUPS]
         if ONLY not in ("floor", "esv_profile", *groups):
@@ -103,13 +103,13 @@ def survey_knobs(seed):
         knobs = {}
         added = (ONLY,) if ONLY in groups else ()
         for group in FLOOR_GROUPS + added:
-            knobs.update(preset_group_knobs(PRESET, group, AMPLITUDE_SET))
-    return {**with_random_directions(knobs, seed), "track": TRACK}
+            knobs.update(preset_group_knobs(PRESET, group, OCEAN_MODEL))
+    return {**knobs, "track": TRACK}
 
 
 def synthetic_problem(seed):
     """Sampler model, problem and truth for the survey of one seed."""
-    knobs = survey_knobs(seed)
+    knobs = survey_knobs()
     inversion_table = PROFILE_ERROR_TABLE if ONLY == "esv_profile" else INVERSION_TABLE
     tables_gen = load_table(GENERATION_TABLE)
     tables_inv = load_table(inversion_table)

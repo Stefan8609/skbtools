@@ -27,14 +27,12 @@ BUDGET_FILE = fc.SYNTHETIC_DIR / "budget_all.csv"
 REAL_FILE = fc.SYNTHETIC_DIR / "real_reference.csv"
 PRESET = "random"
 # (budget group, label, final-model run suffix or None), drawn top to bottom after
-# "All sources"; amplitudes are those of the "random" preset.
+# "All sources"; amplitudes are those of the "random" preset with GLORYS.
 SOURCES = (
     ("dc_series", "δc(t) random walk, 0.023 m/s/√h", "only_dc_series"),
-    ("current_steady", "Steady current, 3 cm/s", "only_current_steady"),
-    ("dc_gradient", "Lateral δc gradient, 5 mm/s/km", "only_dc_gradient"),
-    ("current_m2", "M2 tidal current, 2 cm/s", None),
+    ("current", "Steady current, 3.1 cm/s (GLORYS)", "only_current"),
+    ("dc_gradient", "Lateral δc gradient, 2.8 mm/s/km (GLORYS)", "only_dc_gradient"),
     ("gnss_common", "GNSS common error, 2/2/5 cm", "only_gnss_common"),
-    ("dc_sinusoid", "δc M2 oscillation, 10 mm/s", None),
     ("clock_drift", "Clock drift, 1 ppb", None),
     ("gnss_relative", "GNSS antenna misfit (real)", None),
     ("timing_noise", "Timing noise, 20 µs", None),
