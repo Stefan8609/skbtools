@@ -80,24 +80,22 @@ COMMON = {
     "transmit_delay_s": 30e-6,  # tens of microseconds
     "gnss_common_sd_m": (0.02, 0.02, 0.05),  # kinematic PPP; guess
     "gnss_common_tau_s": 1800.0,
+    # The real antenna misfit: iid antenna noise of the same size per axis is
+    # larger than the real one and biases the lever arm's vertical component.
+    "gnss_relative": "real_misfit_shifted",
     "timing_noise_s": 20e-6,  # receive side
     "dropouts": "real_pattern",
 }
 PRESETS = {
-    # dc(t) shaped like our own estimate, with iid antenna noise.
-    "observed": {
-        **COMMON,
-        "dc_series": "observed",
-        "position_noise_m": 0.02,
-    },
+    # dc(t) shaped like our own estimate.
+    "observed": {**COMMON, "dc_series": "observed"},
     # dc(t) as a random walk with the increment size and M2 level of the observed
-    # series, plus a lateral gradient and the real antenna misfit.
+    # series, plus a lateral gradient.
     "random": {
         **COMMON,
         "dc_series": "random_walk",
         "dc_random_walk_mps_per_sqrt_h": 0.023,
         "dc_sinusoid_mps": 0.010,
-        "gnss_relative": "real_misfit_shifted",
     },
 }
 # Knob groups for the error budget: switched on alone, or off from the full preset.

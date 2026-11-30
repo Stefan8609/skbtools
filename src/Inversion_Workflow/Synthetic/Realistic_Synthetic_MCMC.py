@@ -268,6 +268,7 @@ def write_summary(rows, path):
     if not rows:
         print("no finished seeds")
         return
+    path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", newline="") as file:
         writer = csv.DictWriter(file, fieldnames=list(rows[0]))
         writer.writeheader()

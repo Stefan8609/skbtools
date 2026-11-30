@@ -54,5 +54,8 @@ AGENTS.md
 CLAUDE.md
 .claude/
 
+output/
+tmp/
+
 # Slurm logs
 slurm/logs/

@@ -10,6 +10,8 @@
 # the project's Python active and no cluster.
 set -euo pipefail
 phase=${1:?phase: gauss_newton, chains, laplace or summary}
+# One thread per process: "laplace" runs its surveys in parallel processes.
+export NUMBA_NUM_THREADS=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 
 # Gauss-Newton ensembles: experiment, array tasks, seeds per task, amplitude set.
 gauss_newton() {
