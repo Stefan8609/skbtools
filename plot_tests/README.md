@@ -45,12 +45,20 @@ Revised after the comments of 2026-11-21 (the first set was "too minimalist").
 | `fig06_vertical_tradeoff.py` | Why is the height weak and the horizontal position not? | 170 × 72 | supplementary at most |
 | `fig07_esv_correction.py` | Does the ESV bias change during the survey, and does the model of it matter? | 170 × 120 | liked |
 | `fig08_repeatability.py` | Do two parts of the survey give the same positions? | 170 × 76 | supplementary at most |
+| `fig09_lever_per_dog.py` | Does each DOG on its own give the same lever arm? (FIG-8 of the revision notes, R4 5) | 170 × 72 | new, awaiting comments |
+| `figS1_synthetic_realism.py` | Are the realistic synthetic residuals like the real ones? | 170 × 125 | new, awaiting comments |
+| `figS2_synthetic_accuracy.py` | Does the stated uncertainty of a DOG position describe its actual error? (replaces B8/B9) | 170 × 150 | new, awaiting comments |
+| `figS3_error_budget.py` | Which error sources make the residual, and which the position error? (replaces B11) | 170 × 100 | new, awaiting comments |
 | `figG1_gnss_height.py` | Is the GNSS solution continuous, and how good was the satellite geometry? (density-coloured) | 170 × 105 | liked |
 | `figG2_gnss_baselines.py` | How precise are the kinematic positions? (six inter-antenna distances, density-coloured) | 170 × 150 | liked |
 
-Not yet redrawn: realistic-synthetic error budget and coverage, track geometry, MCMC
-diagnostics, per-DOG lever arms, residuals against range, travel times, the
-processing flowchart and the synthetic-test figures.
+Not yet redrawn: track geometry, MCMC diagnostics, residuals against range, travel
+times and the processing flowchart.
+
+The figS scripts read `Bermuda_Data/Output/Realistic_Synthetic/` and
+`MCMC_Synthetic/` (all at commit 2d0cf67) and `real_reference.{csv,npz}`, written by
+`revision/analysis/realistic_synthetic/real_reference.py` (17-h window, lever arm at
+the `ar1_common30` posterior mean).
 
 **Data state (2026-11-24): survey window extended from 14 h to 17 h.**
 `GNSS_end = 42` in `Initialize_Bermuda_Data.py` adds the third diagonal leg

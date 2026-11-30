@@ -34,6 +34,10 @@ OUTPUT_DIR = paper_style.FIGURE_DIR.parent / "plot_tests"  # gitignored
 CHECKS_DIR = OUTPUT_DIR / "checks"
 ITERATIONS_DIR = OUTPUT_DIR / "iterations"
 CHAINS_DIR = REPO / "Bermuda_Data" / "Output" / "MCMC_Chains"
+# Realistic synthetics: Gauss-Newton ensembles (Realistic_Synthetic_Ensemble) and the
+# final model on synthetic surveys (Realistic_Synthetic_MCMC).
+SYNTHETIC_DIR = REPO / "Bermuda_Data" / "Output" / "Realistic_Synthetic"
+MCMC_SYNTHETIC_DIR = REPO / "Bermuda_Data" / "Output" / "MCMC_Synthetic"
 
 # The reported solution and the run behind every "final" figure: common
 # 30-min delta-c(t) windows plus a per-DOG offset, AR(1) noise, one dt per DOG.

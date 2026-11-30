@@ -42,6 +42,10 @@ save = True
 downsample = 1
 
 clock_drift = True
+# Huber tuning constant in robust sds (HUBER_K = 1.345) for robust Gauss-Newton
+# weights; 0.0 gives least squares. The "annealing" search itself stays least
+# squares; only its final fit is weighted.
+huber_k = 0.0
 
 # Known data
 
@@ -80,6 +84,7 @@ if lever_method == "gauss_newton":
             esv_matrix,
             real_data=True,
             clock_drift=clock_drift,
+            huber_k=huber_k,
         )
     )
     print(
@@ -110,6 +115,7 @@ if lever_method == "gauss_newton":
         real_data=True,
         clock_drift=clock_drift,
         drift_rate=inversion_result[5] if clock_drift else 0.0,
+        huber_k=huber_k,
     )
 
     inversion_guess = inversion_result[:3]
@@ -152,6 +158,7 @@ elif lever_method == "annealing":
         real_data=True,
         clock_drift=clock_drift,
         drift_rate=inversion_result[5] if clock_drift else 0.0,
+        huber_k=huber_k,
     )
 
     inversion_guess = inversion_result[:3]
@@ -174,6 +181,7 @@ elif lever_method == "fixed":
         esv_matrix,
         real_data=True,
         clock_drift=clock_drift,
+        huber_k=huber_k,
     )
     print("\nInitial complete. Offset =", best_offset)
 
@@ -196,6 +204,7 @@ elif lever_method == "fixed":
         real_data=True,
         clock_drift=clock_drift,
         drift_rate=inversion_result[5] if clock_drift else 0.0,
+        huber_k=huber_k,
     )
     print("\nFinal complete.")
 

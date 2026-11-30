@@ -16,6 +16,10 @@ FIGURES = (
     "fig06_vertical_tradeoff",
     "fig07_esv_correction",
     "fig08_repeatability",
+    "fig09_lever_per_dog",
+    "figS1_synthetic_realism",
+    "figS2_synthetic_accuracy",
+    "figS3_error_budget",
     "figG1_gnss_height",
     "figG2_gnss_baselines",
 )

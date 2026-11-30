@@ -62,6 +62,29 @@ def residual_inliers(residuals, sigma=6.0):
     return inliers
 
 
+# Huber tuning constant in robust sds: 95 % efficiency for Gaussian residuals.
+HUBER_K = 1.345
+
+
+@njit(cache=True)
+def huber_weights(residuals, huber_k):
+    """Huber IRLS weights (n,) of residuals (n,), in [0, 1].
+
+    The weight is min(1, huber_k * scale / |r|), with scale = 1.4826 MAD about the
+    median. All weights are 1 with a zero MAD.
+    """
+    center = np.median(residuals)
+    scale = 1.4826 * np.median(np.abs(residuals - center))
+    weights = np.ones(len(residuals))
+    if scale == 0.0:
+        return weights
+    for i in range(len(residuals)):
+        size = abs(residuals[i])
+        if size > huber_k * scale:
+            weights[i] = huber_k * scale / size
+    return weights
+
+
 @njit(cache=True)
 def paired_time_mid(emission_times):
     """Reference epoch t_mid (s) of the clock drift.
@@ -104,12 +127,14 @@ def gauss_newton_step(
     esv_matrix,
     real_data,
     clock_drift,
+    huber_k=0.0,
 ):
     """One Gauss-Newton step on the paired arrivals, outliers excluded.
 
     The residual is ``(travel_times - time_bias) - CDOG_times`` (plus
-    ``drift_rate * t_from_mid`` with ``clock_drift``). Returns the update of
-    (x, y, z, time_bias, esv_bias[, drift_rate]).
+    ``drift_rate * t_from_mid`` with ``clock_drift``). With ``huber_k > 0`` the step
+    is weighted least squares with ``huber_weights``; 0 gives least squares. Returns
+    the update of (x, y, z, time_bias, esv_bias[, drift_rate]).
     """
     residuals = (travel_times - time_bias) - CDOG_times
     if clock_drift:
@@ -130,9 +155,16 @@ def gauss_newton_step(
         esv[inliers],
         grad_x_c0,
     )
+    residuals = residuals[inliers]
+    t_from_mid = t_from_mid[inliers]
+    if huber_k > 0.0:
+        root_weights = np.sqrt(huber_weights(residuals, huber_k))
+        J = J * root_weights[:, None]
+        residuals = residuals * root_weights
+        t_from_mid = t_from_mid * root_weights
     if clock_drift:
-        return drift_step(J, residuals[inliers], t_from_mid[inliers])
-    return -1 * np.linalg.inv(J.T @ J) @ J.T @ residuals[inliers]
+        return drift_step(J, residuals, t_from_mid)
+    return -1 * np.linalg.inv(J.T @ J) @ J.T @ residuals
 
 
 # Largest integer-second shift tried per pass when re-selecting the offset.
@@ -153,12 +185,14 @@ def _geiger_at_offset(
     initial_offset,
     clock_drift,
     gate=PAIRING_GATE_S,
+    huber_k=0.0,
 ):
     """Alignment and Gauss-Newton fit for one starting offset.
 
     With ``initial_offset=None`` the offset is searched over the full range with the
     circular-variance score at ``guess``; otherwise only within 0.5 s of the rounded
-    ``initial_offset``. The fit pairs arrivals within ``gate`` (s).
+    ``initial_offset``. The fit pairs arrivals within ``gate`` (s); ``huber_k`` as in
+    ``gauss_newton_step``.
     """
     epsilon = 10**-5
     k = 0
@@ -236,6 +270,7 @@ def _geiger_at_offset(
             esv_matrix,
             real_data,
             clock_drift,
+            huber_k,
         )
         estimate = estimate + delta
         guess = estimate[:3]
@@ -268,6 +303,7 @@ def misfit_rms(
     esv_matrix,
     real_data,
     clock_drift=False,
+    huber_k=0.0,
 ):
     """RMS travel-time misfit (s) of the final fit at ``offset``."""
     drift_rate = estimate[5] if clock_drift else 0.0
@@ -285,6 +321,8 @@ def misfit_rms(
         real_data,
         clock_drift,
         drift_rate,
+        PAIRING_GATE_S,
+        huber_k,
     )
     misfit = result[1] - result[2]
     if len(misfit) < 5:
@@ -304,6 +342,7 @@ def initial_bias_geiger(
     real_data=False,
     initial_offset=None,
     clock_drift=False,
+    huber_k=0.0,
 ):
     """Initial inversion including time and ESV bias parameters.
 
@@ -313,7 +352,7 @@ def initial_bias_geiger(
 
     With ``initial_offset`` the alignment is searched within 0.5 s of it; otherwise
     the integer second is re-selected after convergence, trying shifts of up to
-    ``INT_OFFSET_SHIFT_SECONDS``.
+    ``INT_OFFSET_SHIFT_SECONDS``. ``huber_k`` as in ``gauss_newton_step``.
     """
     estimate, offset = _geiger_at_offset(
         guess,
@@ -326,6 +365,8 @@ def initial_bias_geiger(
         real_data,
         initial_offset,
         clock_drift,
+        PAIRING_GATE_S,
+        huber_k,
     )
     if initial_offset is not None:
         return estimate, offset
@@ -341,6 +382,7 @@ def initial_bias_geiger(
         esv_matrix,
         real_data,
         clock_drift,
+        huber_k,
     )
     for _ in range(MAX_INT_OFFSET_PASSES):
         center_estimate, center_offset = estimate, offset
@@ -358,6 +400,8 @@ def initial_bias_geiger(
                 real_data,
                 center_offset + shift,
                 clock_drift,
+                PAIRING_GATE_S,
+                huber_k,
             )
             rms = misfit_rms(
                 candidate,
@@ -370,6 +414,7 @@ def initial_bias_geiger(
                 esv_matrix,
                 real_data,
                 clock_drift,
+                huber_k,
             )
             if rms < best_rms:
                 best_rms, estimate, offset = rms, candidate, candidate_offset
@@ -394,13 +439,15 @@ def final_bias_geiger(
     clock_drift=False,
     drift_rate=0.0,
     gate=PAIRING_GATE_S,
+    huber_k=0.0,
 ):
     """Gauss-Newton fit of position and biases at a fixed clock offset.
 
     Pairs are made once at ``offset`` within ``gate`` (s). Returns ``(estimate,
     CDOG_full, GPS_full, CDOG_clock, GPS_clock)``, the last four for the inlier pairs
     re-made at ``offset - time_bias``. With ``clock_drift`` the estimate gets a sixth
-    entry, ``drift_rate`` (s/s), started from ``drift_rate``.
+    entry, ``drift_rate`` (s/s), started from ``drift_rate``. ``huber_k`` as in
+    ``gauss_newton_step``.
     """
     epsilon = 10**-5
     k = 0
@@ -467,6 +514,7 @@ def final_bias_geiger(
             esv_matrix,
             real_data,
             clock_drift,
+            huber_k,
         )
         estimate = estimate + delta
         guess = estimate[:3]
@@ -560,6 +608,7 @@ def lever_bias_geiger(
     real_data=False,
     clock_drift=False,
     gate=PAIRING_GATE_S,
+    huber_k=0.0,
 ):
     """Gauss-Newton for position, biases and the lever arm at a fixed clock offset.
 
@@ -568,7 +617,8 @@ def lever_bias_geiger(
     lever`` (see ``lever_basis``). Pairs are re-made every iteration at
     ``offset - time_bias``, first within ``OFFSET_SEARCH_THRESHOLD_SECONDS``, then
     ``gate``. The vertical lever arm is nearly degenerate with the DOG depth; the
-    least-squares solve takes the minimum-norm step along that direction.
+    least-squares solve takes the minimum-norm step along that direction. With
+    ``huber_k > 0`` the solve is weighted with ``huber_weights``.
 
     Returns ``(estimate, lever, rms, n_pairs)``: ``rms`` (s) of the inlier residuals,
     ``np.inf`` with fewer than 20 pairs.
@@ -654,7 +704,12 @@ def lever_bias_geiger(
             columns.append((t_from_mid / half_span)[:, None])
         columns.append(J_lever)
         J = np.hstack(columns)[inliers]
-        delta = np.linalg.lstsq(J, -residuals[inliers], rcond=None)[0]
+        inlier_residuals = residuals[inliers]
+        if huber_k > 0.0:
+            root_weights = np.sqrt(huber_weights(inlier_residuals, huber_k))
+            J = J * root_weights[:, None]
+            inlier_residuals = inlier_residuals * root_weights
+        delta = np.linalg.lstsq(J, -inlier_residuals, rcond=None)[0]
         if clock_drift:
             delta[5] = delta[5] / half_span
         estimate = estimate + delta[:n_estimate]
@@ -682,6 +737,7 @@ def gauss_newton_offset_search(
     clock_drift=False,
     halfwindow=OFFSET_SEARCH_HALFWINDOW_SECONDS,
     gate=PAIRING_GATE_S,
+    huber_k=0.0,
 ):
     """Find the DOG clock offset and lever arm when the integer second is unknown.
 
@@ -690,7 +746,8 @@ def gauss_newton_offset_search(
     ``halfwindow`` of an initial alignment, and the lowest misfit RMS wins. If the
     best-vs-second-best ``delta_chi2`` is below ``MIN_OFFSET_DELTA_CHI2`` or the RMS
     above ``MAX_OFFSET_RMS_SECONDS``, the search is retried over four times the
-    window, then raises ``ValueError``.
+    window, then raises ``ValueError``. ``huber_k > 0`` weights every fit with
+    ``huber_weights``; the misfit RMS that picks the second stays unweighted.
 
     Returns ``(lever, offset, estimate, diagnostics)``: ``offset`` is the clock
     offset dt with the time bias folded in (``estimate[3]`` is 0), and
@@ -712,6 +769,7 @@ def gauss_newton_offset_search(
             initial_offset,
             clock_drift,
             gate,
+            huber_k,
         )[1]
     except np.linalg.LinAlgError:
         # Too few pairs for the fit after the circular-variance alignment: keep
@@ -754,6 +812,7 @@ def gauss_newton_offset_search(
                         real_data,
                         clock_drift,
                         gate,
+                        huber_k,
                     )
             best = min(fits, key=lambda s: fits[s][2])
             if abs(best - center) < window:

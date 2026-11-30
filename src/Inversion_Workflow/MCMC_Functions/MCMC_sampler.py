@@ -13,6 +13,9 @@ Sampled vector ``theta``, in order:
 - Noise parameters per DOG, depending on the likelihood: ``log_sigma`` (log cm),
   ``phi`` or ``atanh_phi`` (AR(1) correlation) and ``log_sigma_white`` (log cm).
 
+With ``robust`` "huber" (likelihoods "iid" and "ar1") the AR(1) innovations follow
+a Huber density instead of a Gaussian, and sigma is the scale of that density.
+
 Sign convention: ``T_obs = (t_DOG - offset) - t_GPS + time_bias``; outputs report
 the clock offset ``dt = offset - time_bias`` (with drift,
 ``dt(t) = dt0 + drift_rate * (t - t_mid)``).
@@ -53,6 +56,7 @@ from Inversion_Workflow.Forward_Model.Find_Transponder import (
 )
 from Inversion_Workflow.Inversion.Numba_xAline import PAIRING_GATE_S, pair_indices
 from Inversion_Workflow.Inversion.Numba_xAline_Geiger_bias import (
+    HUBER_K,
     compute_Jacobian_biased,
     residual_inliers,
 )
@@ -70,6 +74,7 @@ from bermuda_data import (
 
 RANGE_CM_PER_S = NOMINAL_SOUND_SPEED_MPS * 100.0
 LIKELIHOOD_MODES = ("iid_fixed", "iid", "ar1", "ar1_white")
+ROBUST_MODES = (None, "huber")
 
 # Lever-arm prior, body frame, m from GPS1. Horizontal: the moon-pool center from
 # the ship drawings (plotting/Atlantic_Explorer/moon_pool_lever.py), sd 0.5 m for
@@ -84,6 +89,10 @@ CONFIG = {
     # "iid_fixed" (sigma = fixed_sigma_cm), "iid", "ar1" or "ar1_white".
     "likelihood": "ar1",
     "fixed_sigma_cm": 20.0,
+    # None: Gaussian innovations. "huber": Huber innovations with tuning constant
+    # huber_k (in units of sigma), down-weighting large residuals ("iid", "ar1").
+    "robust": None,
+    "huber_k": HUBER_K,
     # Fix phi at its mode estimate instead of sampling it.
     "fix_phi": False,
     # A gap longer than this starts a new AR(1) segment.
@@ -203,6 +212,12 @@ RUN_VARIANTS = {
         **LONG_RUN,
     },
     "ar1_white_common30": {**AR1_WHITE, **COMMON_WINDOWS, **WHITE_LONG_RUN},
+    "ar1_common30_huber": {
+        "likelihood": "ar1",
+        **COMMON_WINDOWS,
+        "robust": "huber",
+        **LONG_RUN,
+    },
 }
 # Repeatability: survey halves split at the median GPS epoch of the DOG 1 file.
 HALF_SPLIT_GPS_S = 50423.5
@@ -658,6 +673,16 @@ def build_model(config):
         )
     if config["likelihood"] == "iid_fixed" and config["clock_drift"]:
         raise ValueError("iid_fixed reproduces the old likelihood, which has no drift")
+    robust = config.get("robust")
+    if robust not in ROBUST_MODES:
+        raise ValueError(f"robust must be one of {ROBUST_MODES}; got {robust!r}")
+    if robust == "huber" and config["likelihood"] not in ("iid", "ar1"):
+        raise ValueError(
+            f"robust 'huber' needs likelihood 'iid' or 'ar1'; "
+            f"got {config['likelihood']!r}"
+        )
+    if robust == "huber" and not config["huber_k"] > 0:
+        raise ValueError(f"huber_k must be positive; got {config['huber_k']!r}")
     common_windows = config.get("esv_model", "splits") == "common_windows"
     if config.get("esv_model", "splits") not in ("splits", "common_windows"):
         raise ValueError(
@@ -905,6 +930,31 @@ def ar1_log_likelihood(residuals, segment_start, pair_dog, sigma_cm, phi):
     return -0.5 * np.dot(whitened, whitened) - np.sum(np.log(innovation_sd))
 
 
+def huber_rho(z, huber_k):
+    """Huber loss of standardized residuals z: z^2/2 inside huber_k, linear beyond."""
+    size = np.abs(z)
+    return np.where(size <= huber_k, 0.5 * z * z, huber_k * size - 0.5 * huber_k**2)
+
+
+def huber_log_likelihood(whitened, innovation_sd, huber_k):
+    """Huber log-likelihood of unit-scale innovations, omitting -n/2 log(2 pi).
+
+    The density is exp(-huber_rho(z)) / C with C = sqrt(2 pi) (2 Phi(k) - 1)
+    + 2 exp(-k^2 / 2) / k, so its values compare with the Gaussian ones.
+    """
+    k = huber_k
+    normalizer = (
+        math.sqrt(2 * math.pi) * math.erf(k / math.sqrt(2))
+        + 2 * math.exp(-0.5 * k * k) / k
+    )
+    log_c = math.log(normalizer) - 0.5 * math.log(2 * math.pi)
+    return (
+        -np.sum(huber_rho(whitened, k))
+        - whitened.shape[0] * log_c
+        - np.sum(np.log(innovation_sd))
+    )
+
+
 @njit(cache=True)
 def kalman_whiten(x, segment_start, pair_dog, sigma_cm, phi, sigma_white_cm):
     """Kalman-filter whitening of x (n, k) under AR(1) plus white noise.
@@ -1020,6 +1070,17 @@ def log_likelihood(theta, model, problem):
             residuals_cm(theta, model, problem), problem, sigma, phi, sigma_white
         )
         return -0.5 * np.dot(whitened, whitened) - np.sum(np.log(innovation_sd))
+    if model["config"].get("robust") == "huber":
+        whitened, innovation_sd = whiten_ar1(
+            residuals_cm(theta, model, problem),
+            problem["segment_start"],
+            problem["pair_dog"],
+            sigma,
+            phi,
+        )
+        return huber_log_likelihood(
+            whitened, innovation_sd, float(model["config"]["huber_k"])
+        )
     return ar1_log_likelihood(
         residuals_cm(theta, model, problem),
         problem["segment_start"],
@@ -1146,10 +1207,13 @@ def residual_jacobian(theta, model, problem):
 def laplace_approximation(model, problem, max_iterations=8):
     """Gauss-Newton mode and Gaussian covariance of the posterior, to start chains.
 
+    With ``robust`` "huber" the mode search is iteratively reweighted (Huber
+    weights on the whitened residuals) and the Hessian carries those weights.
     Returns ``(theta, cov, sigma_cm, phi)``.
     """
     config = model["config"]
     mode = config["likelihood"]
+    huber_k = float(config["huber_k"]) if config.get("robust") == "huber" else None
     geo = slice(0, model["geometric_end"])
     precision = 1.0 / model["prior_sd"][geo] ** 2
     center = model["prior_center"][geo]
@@ -1172,6 +1236,8 @@ def laplace_approximation(model, problem, max_iterations=8):
         residuals = residuals_cm(theta_trial, model, problem)
         w, _ = whiten_residuals(residuals, problem, *noise)
         z = theta_trial[geo] - center
+        if huber_k is not None:
+            return np.sum(huber_rho(w, huber_k)) + 0.5 * np.dot(precision * z, z)
         return 0.5 * np.dot(w, w) + 0.5 * np.dot(precision * z, z)
 
     def whitened_system(theta_point):
@@ -1181,6 +1247,10 @@ def laplace_approximation(model, problem, max_iterations=8):
         jacobian = residual_jacobian(theta_point, model, problem)
         w, _ = whiten_residuals(residuals, problem, *noise)
         J_w, _ = whiten_residuals(jacobian, problem, *noise)
+        if huber_k is not None:
+            weights = np.minimum(1.0, huber_k / np.maximum(np.abs(w), 1e-300))
+            J_w = J_w * np.sqrt(weights)[:, None]
+            w = w * weights / np.sqrt(weights)
         hessian = J_w.T @ J_w + np.diag(precision)
         gradient = J_w.T @ w + precision * (theta_point[geo] - center)
         return hessian, gradient, noise
