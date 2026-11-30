@@ -1,22 +1,20 @@
-"""Position errors of realistic synthetic surveys against their formal uncertainty.
+"""Position errors of DOG 3 over realistic synthetic surveys, for two models.
 
-Question: does the stated uncertainty of a DOG position describe its actual error?
-Message: on synthetic surveys with realistic errors, the paper's Gauss-Newton model
-misses the truth by about 30 cm horizontally and 0.8 m vertically, the final model
-by about 15 and 20-30 cm, while both state uncertainties of a few cm: the formal
-95 % regions contain the truth in only a small fraction of surveys. The posterior
-width is precision, not accuracy. Replaces Figs. B8/B9.
+Question: how far from the truth does a survey with realistic errors put a DOG?
+Message: the paper's Gauss-Newton model scatters by about 25 cm east, 19 cm north
+and 77 cm up; the final model by about 11, 10 and 19 cm. Neither is biased
+horizontally. Replaces Figs. B8/B9.
 
 Inputs: Realistic_Synthetic coverage_all.csv (cell random_lever_fixed: Gauss-Newton,
-one dc per DOG, lever arm at the truth, AR(1)-inflated formal sd) and MCMC_Synthetic
-mcmc_ar1_common30_random_bermuda_laplace.csv (final model, posterior sd), both on the
-Bermuda track with the "random" preset.
+one dc per DOG, lever arm at the truth) and MCMC_Synthetic
+mcmc_ar1_common30_random_bermuda_laplace.csv (final model; each error is the mean
+of draws from the Laplace approximation, i.e. the posterior mode, minus the truth),
+both on the Bermuda track with the "random" preset. One row per survey and DOG.
 """
 
 import numpy as np
 import pandas as pd
 from matplotlib.lines import Line2D
-from matplotlib.patches import Patch
 
 import _figure_common as fc
 import _style as st
@@ -25,31 +23,31 @@ NAME = "figS2_synthetic_accuracy"
 GN_FILE = fc.SYNTHETIC_DIR / "coverage_all.csv"
 GN_CELL = "random_lever_fixed"
 FINAL_FILE = fc.MCMC_SYNTHETIC_DIR / "mcmc_ar1_common30_random_bermuda_laplace.csv"
-LIMIT_CM = 95.0  # horizontal axes, both rows
-U_EDGES_CM = np.arange(-280.0, 281.0, 10.0)
-PROBABILITY = 0.95
-CHI2_2D_95 = fc.chi2_radius_squared(PROBABILITY, dof=2)
+DOG = 3
+HORIZONTAL_LIMIT_CM = 100.0  # east and north, both rows
+HORIZONTAL_TICKS_CM = np.arange(-75.0, 76.0, 25.0)
+U_EDGES_CM = np.arange(-300.0, 301.0, 10.0)
+U_TICKS_CM = np.arange(-200.0, 201.0, 100.0)
+PROBABILITY = 0.95  # of the error ellipse
+POINT_ALPHA = 0.5
 
 
 def load():
-    """Rows (seed, DOG) with E/N/U errors and sds (cm) for each model."""
+    """Rows of DOG 3, one per survey, with E/N/U errors (cm), for each model."""
     gn = pd.read_csv(GN_FILE)
     gn = gn[(gn["cell"] == GN_CELL) & (gn["failed"].fillna("") == "")]
     gn = gn[gn["wrong_second"] == 0]
-    gn = gn.rename(columns={f"{c}_sd_ar1_cm": f"{c}_sd_cm" for c in "ENU"})
     final = pd.read_csv(FINAL_FILE)
     return {
-        "Paper's model (Gauss-Newton)": gn,
-        "Final model (MCMC, common δc(t), AR(1))": final,
+        "Gauss-Newton": gn[gn["DOG"] == DOG],
+        "Laplace Posterior Approximation": final[final["DOG"] == DOG],
     }
 
 
-def horizontal_coverage(rows):
-    """Fraction of surveys whose E, N error lies in its own formal 95 % ellipse."""
-    z2 = (rows["E_err_cm"] / rows["E_sd_cm"]) ** 2 + (
-        rows["N_err_cm"] / rows["N_sd_cm"]
-    ) ** 2
-    return float(np.mean(z2 <= CHI2_2D_95))
+def mean_std_text(name, errors_cm):
+    """Text "name mean, std" (cm, sample std) of one error component."""
+    mean, std = np.mean(errors_cm), np.std(errors_cm, ddof=1)
+    return f"{name} mean {fc.signed(mean, '+.1f')} cm, std {std:.1f} cm"
 
 
 def main():
@@ -61,74 +59,64 @@ def main():
     )
     for row, (label, rows) in enumerate(models.items()):
         ax_h, ax_u = axes[row]
-        for dog in st.DOGS:
-            d = rows[rows["DOG"] == dog]
-            ax_h.scatter(
-                d["E_err_cm"],
-                d["N_err_cm"],
-                s=4,
-                marker=st.DOG[dog]["marker"],
-                color=st.DOG[dog]["color"],
-                alpha=0.45,
-                linewidths=0,
-            )
-            ax_u.hist(
-                d["U_err_cm"].clip(U_EDGES_CM[0], U_EDGES_CM[-1]),
-                bins=U_EDGES_CM,
-                histtype="step",
-                color=st.DOG[dog]["color"],
-                lw=1.2,
-            )
-        # Typical formal region: the median sd over surveys and DOGs.
-        sd_e, sd_n, sd_u = (rows[f"{c}_sd_cm"].median() for c in "ENU")
-        ellipse = fc.ellipse_points([0.0, 0.0], np.diag([sd_e**2, sd_n**2]), 0.95)
-        h_cover = horizontal_coverage(rows)
-        u_cover = fc.coverage_fraction(rows["U_err_cm"], rows["U_sd_cm"], PROBABILITY)
-        ax_h.fill(*ellipse.T, color=st.INK, zorder=3)
-        ax_h.axhline(0.0, color=st.CONTEXT, lw=0.6, zorder=1)
-        ax_h.axvline(0.0, color=st.CONTEXT, lw=0.6, zorder=1)
-        ax_h.set_xlim(-LIMIT_CM, LIMIT_CM)
-        ax_h.set_ylim(-LIMIT_CM, LIMIT_CM)
+        east, north, up = (rows[f"{c}_err_cm"].to_numpy() for c in "ENU")
+        if np.any(np.abs(up) > U_EDGES_CM[-1]):
+            raise ValueError(f"{label}: vertical errors beyond the histogram axis")
+        surveys = f"{st.DOG[DOG]['label']}, {len(rows)} surveys"
+
+        ax_h.scatter(
+            east, north, s=6, color=st.DATA_BLUE, alpha=POINT_ALPHA, linewidths=0
+        )
+        ellipse = fc.ellipse_points(
+            [east.mean(), north.mean()], np.cov(east, north), PROBABILITY
+        )
+        ax_h.plot(*ellipse.T, color=st.INK, lw=1.2)
+        ax_h.plot(east.mean(), north.mean(), "+", color=st.INK, ms=6, mew=1.2)
+        ax_h.set_xlim(-HORIZONTAL_LIMIT_CM, HORIZONTAL_LIMIT_CM)
+        ax_h.set_ylim(-HORIZONTAL_LIMIT_CM, HORIZONTAL_LIMIT_CM)
+        ax_h.set_xticks(HORIZONTAL_TICKS_CM)
+        ax_h.set_yticks(HORIZONTAL_TICKS_CM)
         ax_h.set_aspect("equal")
         ax_h.set_xlabel("East error (cm)")
         ax_h.set_ylabel("North error (cm)")
-        ax_u.axvspan(-1.96 * sd_u, 1.96 * sd_u, color=st.FAINT, lw=0, zorder=0)
-        ax_u.axvline(0.0, color=st.CONTEXT, lw=0.6)
-        ax_u.set_xlim(U_EDGES_CM[0], U_EDGES_CM[-1])
-        ax_u.set_xlabel("Vertical error (cm)")
-        ax_u.set_ylabel("Surveys")
+        ax_h.text(
+            0.03,
+            0.97,
+            "\n".join([mean_std_text("E", east), mean_std_text("N", north)]),
+            transform=ax_h.transAxes,
+            va="top",
+        )
         ax_h.legend(
-            [Patch(color=st.INK)],
-            [f"Formal 95 % region,\nholds the truth in {100 * h_cover:.0f} %"],
+            [Line2D([], [], color=st.INK, lw=1.2)],
+            ["95 % error ellipse, + mean"],
             loc="lower left",
         )
-        ax_u.legend(
-            [Patch(color=st.FAINT)],
-            [f"Formal 95 % interval,\nholds the truth in {100 * u_cover:.0f} %"],
-            loc="upper left",
+
+        ax_u.hist(up, bins=U_EDGES_CM, color=st.DATA_BLUE, alpha=0.5)
+        ax_u.axvline(up.mean(), color=st.INK, lw=1.2)
+        ax_u.set_xlim(U_EDGES_CM[0], U_EDGES_CM[-1])
+        ax_u.set_xticks(U_TICKS_CM)
+        ax_u.set_xlabel("Vertical error (cm)")
+        ax_u.set_ylabel("Survey Count")
+        ax_u.text(
+            0.03,
+            0.97,
+            "\n".join([surveys, *mean_std_text("U", up).split(", ")]),
+            transform=ax_u.transAxes,
+            va="top",
         )
         ax_h.set_title(label, loc="left")
         st.panel_letter(ax_h, "ac"[row])
         st.panel_letter(ax_u, "bd"[row])
-        h_rms = fc.horizontal_rms(rows["E_err_cm"], rows["N_err_cm"])
-        u_rms = np.sqrt(np.mean(rows["U_err_cm"] ** 2))
-        clipped = int(np.sum(np.abs(rows["U_err_cm"]) > U_EDGES_CM[-1]))
         print(
-            f"{label}: {len(rows)} surveys x DOGs, horizontal rms {h_rms:.1f} cm, "
-            f"U rms {u_rms:.1f} cm; median sd E/N/U "
-            f"{sd_e:.2f}/{sd_n:.2f}/{sd_u:.2f} cm; 95 % coverage horizontal "
-            f"{h_cover:.3f}, U {u_cover:.3f}; "
-            f"{clipped} U errors beyond the axis, piled in the end bins"
+            f"{label}: {surveys}; {mean_std_text('E', east)}; "
+            f"{mean_std_text('N', north)}; {mean_std_text('U', up)}; "
+            f"E-N correlation {fc.correlation(east, north):+.2f}"
         )
-    fig.legend(
-        [
-            Line2D([], [], marker=st.DOG[dog]["marker"], color=st.DOG[dog]["color"])
-            for dog in st.DOGS
-        ],
-        [st.DOG[dog]["label"] for dog in st.DOGS],
-        loc="outside lower center",
-        ncols=3,
-    )
+    # Same count axis for both models, so the two histograms compare directly.
+    top = max(ax.get_ylim()[1] for ax in axes[:, 1])
+    for ax in axes[:, 1]:
+        ax.set_ylim(0.0, top)
     st.save(fig, NAME)
 
 

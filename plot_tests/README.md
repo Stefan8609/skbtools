@@ -46,8 +46,7 @@ Revised after the comments of 2026-11-21 (the first set was "too minimalist").
 | `fig07_esv_correction.py` | Does the ESV bias change during the survey, and does the model of it matter? | 170 × 120 | liked |
 | `fig08_repeatability.py` | Do two parts of the survey give the same positions? | 170 × 76 | supplementary at most |
 | `fig09_lever_per_dog.py` | Does each DOG on its own give the same lever arm? (FIG-8 of the revision notes, R4 5) | 170 × 72 | new, awaiting comments |
-| `figS1_synthetic_realism.py` | Are the realistic synthetic residuals like the real ones? | 170 × 125 | new, awaiting comments |
-| `figS2_synthetic_accuracy.py` | Does the stated uncertainty of a DOG position describe its actual error? (replaces B8/B9) | 170 × 150 | new, awaiting comments |
+| `figS2_synthetic_accuracy.py` | How far from the truth does a realistic synthetic survey put DOG 3, by Gauss-Newton and by the Laplace posterior approximation? (replaces B8/B9) | 170 × 150 | redrawn for DOG 3, awaiting comments |
 | `figS3_error_budget.py` | Which error sources make the residual, and which the position error? (replaces B11) | 170 × 100 | new, awaiting comments |
 | `figG1_gnss_height.py` | Is the GNSS solution continuous, and how good was the satellite geometry? (density-coloured) | 170 × 105 | liked |
 | `figG2_gnss_baselines.py` | How precise are the kinematic positions? (six inter-antenna distances, density-coloured) | 170 × 150 | liked |
