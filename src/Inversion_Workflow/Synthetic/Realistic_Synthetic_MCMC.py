@@ -24,12 +24,10 @@ import csv
 import os
 from multiprocessing import Pool
 
+import arviz as az
 import numpy as np
 
 from bermuda_data import gps_output_path
-from Inversion_Workflow.MCMC_Functions.MCMC_diagnostics import (
-    rank_normalized_split_rhat,
-)
 from Inversion_Workflow.MCMC_Functions.MCMC_sampler import (
     build_model,
     build_problem,
@@ -297,12 +295,8 @@ def summarize(seeds):
             print(f"seed {seed}: chains unfinished, skipped")
             continue
         n = min(len(c["theta_samples"]) for c in chains)
-        rhat = max(
-            rank_normalized_split_rhat(
-                np.stack([c["theta_samples"][:n, i] for c in chains])
-            )
-            for i in range(chains[0]["theta_samples"].shape[1])
-        )
+        theta = np.stack([c["theta_samples"][:n] for c in chains])
+        rhat = float(az.rhat(az.convert_to_dataset(theta))["x"].max())
         keys = ("CDOG_aug", "lever", "dt", "esv_bias", "sigma_cm", "phi")
         draws = {key: np.concatenate([c[key] for c in chains]) for key in keys}
         truth = np.load(truth_path)

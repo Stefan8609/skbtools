@@ -14,6 +14,10 @@ dependencies = [
     "pandas>=1.5",
     "numba>=0.57",
     "pymap3d>=2.9",
+    "arviz>=0.21,<0.22",
+    # Pinned to the releases that keep the NumPy and SciPy versions above.
+    "jax>=0.4.38,<0.5",
+    "numpyro>=0.19,<0.20",
 ]
 
 [project.optional-dependencies]

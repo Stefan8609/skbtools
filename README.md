@@ -36,7 +36,7 @@ short configuration block under `if __name__ == "__main__":`.
 4. **MCMC:** `Inversion_Workflow/MCMC_Functions/MCMC_sampler.py` (one chain per
    process; see "Running on Adroit"). `run_local_chains.py` in the same folder
    runs a few chains in parallel on one machine. `MCMC_diagnostics.py` combines
-   the chains of a run (rank-normalized split R-hat, bulk and tail ESS,
+   the chains of a run (ArviZ rank-normalized split R-hat, bulk and tail ESS,
    acceptance, trace and autocorrelation plots); `MCMC_posterior_summary.py`
    writes the posterior tables (Table 1 layout, lever arm against its prior,
    prior sensitivity) and the linearized comparison at the MAP. Both write to
@@ -131,6 +131,28 @@ sbatch --dependency=afterok:$warmup --export=ALL,MCMC_RUN=ar1_common30 slurm/mcm
 Setup, data, monitoring and resuming are under "Running on Adroit" below.
 `MCMC_diagnostics.py` and `MCMC_posterior_summary.py` then combine the chains of a
 run (pipeline step 4).
+
+**NUTS (NumPyro).** `MCMC_Numpyro.py` samples the same model, priors and fixed
+pairs with NumPyro's No-U-Turn sampler, using a JAX copy of the travel-time model.
+It supports the `iid` and `ar1` likelihoods (ESV splits or common windows, clock
+drift, Huber), not `iid_fixed` or `ar1_white`. Each chain starts from a draw of the
+Laplace approximation, whose covariance is the mass matrix; NumPyro adapts the step
+size. `NUTS_RUN` at the top of the file sets the warm-up and number of draws
+(500 + 1000 per chain, about 3 minutes on a laptop). Chains go to `<variant>_nuts/` with the same
+keys as the Metropolis chains, so the diagnostics and summary scripts read them
+as they are. One chain locally, from `src/`:
+
+```bash
+MCMC_RUN=ar1_common30 SLURM_ARRAY_TASK_ID=0 python -m Inversion_Workflow.MCMC_Functions.MCMC_Numpyro
+```
+
+On Adroit, after the same warm-up job:
+
+```bash
+sbatch --dependency=afterok:$warmup --export=ALL,MCMC_RUN=ar1_common30 slurm/mcmc_numpyro_array.sh
+```
+
+A task whose chain file exists does nothing; delete the file to rerun a chain.
 
 ## Figures and tables of the paper
 

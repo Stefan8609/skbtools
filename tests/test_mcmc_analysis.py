@@ -4,10 +4,8 @@ from pymap3d import ecef2enu, ecef2geodetic
 
 from Inversion_Workflow.MCMC_Functions import MCMC_sampler as ms
 from Inversion_Workflow.MCMC_Functions.MCMC_diagnostics import (
-    ess,
-    ess_bulk,
-    ess_tail,
-    rank_normalized_split_rhat,
+    diagnose,
+    plot_traces_and_autocorrelation,
 )
 from Inversion_Workflow.MCMC_Functions.MCMC_posterior_summary import (
     SUBMITTED_TABLE1_AUG_M,
@@ -19,35 +17,43 @@ from Inversion_Workflow.MCMC_Functions.MCMC_posterior_summary import (
 from test_mcmc_sampler import synthetic_problem
 
 
-def ar1_chains(phi, n_chains=4, n_draws=4000, seed=0):
+def fake_chains(offsets, n_draws=400, seed=0):
+    """Chain dicts with one AR(1) parameter "a" and a log posterior."""
     rng = np.random.default_rng(seed)
-    draws = np.empty((n_chains, n_draws))
-    draws[:, 0] = rng.normal(size=n_chains)
-    for t in range(1, n_draws):
-        draws[:, t] = phi * draws[:, t - 1] + np.sqrt(1 - phi**2) * rng.normal(
-            size=n_chains
+    chains = []
+    for offset in offsets:
+        a = np.empty(n_draws)
+        a[0] = rng.normal()
+        for t in range(1, n_draws):
+            a[t] = 0.5 * a[t - 1] + np.sqrt(0.75) * rng.normal()
+        chains.append(
+            {
+                "param_names": np.array(["a"]),
+                "theta_samples": (a + offset)[:, None],
+                "logpost": -0.5 * a**2,
+                "config_json": np.array('{"thin": 10}'),
+            }
         )
-    return draws
+    return chains
 
 
-def test_rhat_is_one_for_mixed_chains_and_large_for_separated_chains():
-    mixed = ar1_chains(0.5)
-    separated = mixed + np.array([0.0, 0.0, 0.0, 1.0])[:, None]
+def test_diagnose_flags_a_separated_chain():
+    mixed = {row["parameter"]: row for row in diagnose(fake_chains([0, 0, 0, 0]))}
+    separated = diagnose(fake_chains([0, 0, 0, 1]))[0]
 
-    assert rank_normalized_split_rhat(mixed) < 1.01
-    assert rank_normalized_split_rhat(separated) > 1.1
-
-
-def test_ess_matches_independent_and_ar1_draws():
-    white = ar1_chains(0.0)
-    correlated = ar1_chains(0.9)
-    n = white.size
-
-    assert ess(white) == pytest.approx(n, rel=0.1)
+    assert list(mixed) == ["a", "logpost"]
+    assert mixed["a"]["rhat"] < 1.01
     # For AR(1) the effective sample size is n (1 - phi) / (1 + phi).
-    assert ess(correlated) == pytest.approx(n * 0.1 / 1.9, rel=0.25)
-    assert ess_bulk(correlated) == pytest.approx(n * 0.1 / 1.9, rel=0.25)
-    assert 0 < ess_tail(correlated) < ess_bulk(white)
+    assert mixed["a"]["ess_bulk"] == pytest.approx(1600 / 3, rel=0.3)
+    assert separated["rhat"] > 1.1
+
+
+def test_plot_traces_and_autocorrelation_writes_a_pdf(tmp_path):
+    out_path = tmp_path / "trace_autocorrelation.pdf"
+
+    plot_traces_and_autocorrelation(fake_chains([0, 0]), out_path, max_lag=20)
+
+    assert out_path.stat().st_size > 0
 
 
 def test_enu_rotation_matches_pymap3d():

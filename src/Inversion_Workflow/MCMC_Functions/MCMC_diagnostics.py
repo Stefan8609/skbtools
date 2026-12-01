@@ -1,17 +1,17 @@
 """Convergence diagnostics for a run of Bermuda MCMC chains.
 
 Combines the chains of one run (Output/MCMC_Chains/<run_name>/chain_*.npz) and
-reports, per parameter, the rank-normalized split R-hat and the bulk and tail
-effective sample sizes of Vehtari et al. (2021, Bayesian Analysis 16, 667),
-the acceptance rates, and trace and autocorrelation plots. Implemented in NumPy
-and SciPy (arviz is not a dependency). Samples are the saved, thinned draws, so
-ESS counts thinned draws.
+reports, per parameter, ArviZ's rank-normalized split R-hat and bulk and tail
+effective sample sizes (Vehtari et al. 2021, Bayesian Analysis 16, 667), the
+acceptance rates, and ArviZ trace and autocorrelation plots. Samples are the
+saved, thinned draws, so ESS counts thinned draws.
 """
 
 import csv
 import json
+
+import arviz as az
 import numpy as np
-from scipy.stats import norm, rankdata
 
 from Inversion_Workflow.MCMC_Functions.MCMC_sampler import load_chain
 from bermuda_data import gps_output_path
@@ -104,138 +104,62 @@ def stack_draws(chains, key="theta_samples"):
     return np.stack([chain[key][:n_draws] for chain in chains])
 
 
-def split_chains(draws):
-    """Split each chain in half: (n_chains, n) -> (2 n_chains, n // 2)."""
-    half = draws.shape[1] // 2
-    return np.concatenate([draws[:, :half], draws[:, half : 2 * half]])
+def inference_data(chains):
+    """ArviZ InferenceData of every sampled parameter and the log posterior.
 
-
-def rank_normalize(draws):
-    """Normal scores of the pooled ranks (Blom offsets), same shape as draws."""
-    ranks = rankdata(draws, method="average").reshape(draws.shape)
-    return norm.ppf((ranks - 0.375) / (draws.size + 0.25))
-
-
-def rhat(draws):
-    """Potential scale reduction factor of (n_chains, n) draws, no splitting."""
-    n = draws.shape[1]
-    within = draws.var(axis=1, ddof=1).mean()
-    between = n * draws.mean(axis=1).var(ddof=1)
-    return np.sqrt(((n - 1) / n * within + between / n) / within)
-
-
-def rank_normalized_split_rhat(draws):
-    """Max of the rank-normalized split R-hat for location and for scale (folded)."""
-    split = split_chains(draws)
-    folded = np.abs(split - np.median(split))
-    return max(rhat(rank_normalize(split)), rhat(rank_normalize(folded)))
-
-
-def ess(draws):
-    """Multi-chain effective sample size of (n_chains, n) draws.
-
-    Autocorrelations are combined across chains as in Stan, and the sum is
-    truncated with Geyer's initial monotone positive-pair sequence.
+    Each variable has dims (chain, draw), truncated to the shortest chain.
     """
-    n_chains, n = draws.shape
-    centered = draws - draws.mean(axis=1, keepdims=True)
-    spectrum = np.fft.rfft(centered, n=2 * n, axis=1)
-    autocovariance = np.fft.irfft(spectrum * np.conj(spectrum), axis=1)[:, :n] / n
-    chain_variance = autocovariance[:, 0] * n / (n - 1)
-    within = chain_variance.mean()
-    variance_plus = within * (n - 1) / n
-    if n_chains > 1:
-        variance_plus += draws.mean(axis=1).var(ddof=1)
-    if variance_plus <= 0:
-        return np.nan
-    rho = 1.0 - (within - autocovariance.mean(axis=0)) / variance_plus
-    rho[0] = 1.0
-
-    pair_sums = []
-    for t in range(0, n - 1, 2):
-        pair = rho[t] + rho[t + 1]
-        if pair < 0:
-            break
-        pair_sums.append(min(pair, pair_sums[-1]) if pair_sums else pair)
-    tau = -1.0 + 2.0 * np.sum(pair_sums)
-    return n_chains * n / max(tau, 1.0 / np.log10(n_chains * n))
-
-
-def ess_bulk(draws):
-    """Bulk effective sample size of draws (n_chains, n_draws)."""
-    return ess(rank_normalize(split_chains(draws)))
-
-
-def ess_tail(draws):
-    """Min ESS of the indicators of the 5% and 95% quantiles."""
-    split = split_chains(draws)
-    low, high = np.quantile(split, [0.05, 0.95])
-    return min(ess((split <= low).astype(float)), ess((split <= high).astype(float)))
-
-
-def autocorrelation(x, max_lag):
-    """Sample autocorrelation of a single chain for lags 0..max_lag."""
-    x = x - x.mean()
-    n = x.shape[0]
-    spectrum = np.fft.rfft(x, n=2 * n)
-    acf = np.fft.irfft(spectrum * np.conj(spectrum))[: max_lag + 1]
-    return acf / acf[0]
+    names = [str(name) for name in chains[0]["param_names"]]
+    theta = stack_draws(chains)
+    posterior = {name: theta[:, :, k] for k, name in enumerate(names)}
+    posterior["logpost"] = stack_draws(chains, "logpost")
+    return az.from_dict(posterior=posterior)
 
 
 def diagnose(chains):
-    """Per-parameter diagnostics rows, including the log posterior."""
-    names = [str(name) for name in chains[0]["param_names"]] + ["logpost"]
-    theta = stack_draws(chains)
-    logpost = stack_draws(chains, "logpost")[:, :, None]
-    draws = np.concatenate([theta, logpost], axis=2)
-    rows = []
-    for k, name in enumerate(names):
-        x = draws[:, :, k]
-        rows.append(
-            {
-                "parameter": name,
-                "mean": x.mean(),
-                "sd": x.std(ddof=1),
-                "rhat": rank_normalized_split_rhat(x),
-                "ess_bulk": ess_bulk(x),
-                "ess_tail": ess_tail(x),
-            }
-        )
-    return rows
+    """Per-parameter diagnostics rows: mean, sd, R-hat, bulk and tail ESS."""
+    summary = az.summary(inference_data(chains), round_to="none")
+    return [
+        {
+            "parameter": name,
+            "mean": row["mean"],
+            "sd": row["sd"],
+            "rhat": row["r_hat"],
+            "ess_bulk": row["ess_bulk"],
+            "ess_tail": row["ess_tail"],
+            "mcse_mean": row["mcse_mean"],
+        }
+        for name, row in summary.iterrows()
+    ]
 
 
 def plot_traces_and_autocorrelation(chains, out_path, max_lag=200, per_page=6):
-    """Multi-page PDF: trace (all chains) and autocorrelation per parameter."""
+    """Multi-page PDF of ArviZ trace and autocorrelation plots, per_page per page.
+
+    Autocorrelation lags are in saved (thinned) draws.
+    """
     import matplotlib.pyplot as plt
     from matplotlib.backends.backend_pdf import PdfPages
 
-    names = [str(name) for name in chains[0]["param_names"]] + ["logpost"]
-    theta = stack_draws(chains)
-    draws = np.concatenate([theta, stack_draws(chains, "logpost")[:, :, None]], axis=2)
+    idata = inference_data(chains)
+    names = list(idata.posterior.data_vars)
     thin = int(json.loads(str(chains[0]["config_json"]))["thin"])
-    lags = np.arange(min(max_lag, draws.shape[1] - 1) + 1)
 
     with PdfPages(out_path) as pdf:
         for start in range(0, len(names), per_page):
-            block = range(start, min(start + per_page, len(names)))
-            fig, axes = plt.subplots(
-                len(block),
-                2,
-                figsize=(11, 2.0 * len(block)),
-                squeeze=False,
-                gridspec_kw={"width_ratios": [3, 1]},
+            block = names[start : start + per_page]
+            axes = az.plot_trace(idata, var_names=block, figsize=(11, 2.0 * len(block)))
+            fig = axes.ravel()[0].figure
+            fig.supxlabel(f"saved draw (every {thin} iterations)")
+            fig.tight_layout()
+            pdf.savefig(fig)
+            plt.close(fig)
+
+            axes = az.plot_autocorr(
+                idata, var_names=block, max_lag=max_lag, combined=True
             )
-            for row, k in enumerate(block):
-                for c in range(draws.shape[0]):
-                    axes[row, 0].plot(draws[c, :, k], lw=0.4, label=f"chain {c}")
-                    axes[row, 1].plot(
-                        lags * thin, autocorrelation(draws[c, :, k], lags[-1]), lw=0.8
-                    )
-                axes[row, 0].set_ylabel(names[k], fontsize=7)
-                axes[row, 1].axhline(0.0, color="0.5", lw=0.5)
-            axes[-1, 0].set_xlabel(f"saved draw (every {thin} iterations)")
-            axes[-1, 1].set_xlabel("lag (iterations)")
-            axes[0, 0].legend(fontsize=6, ncol=4, loc="upper right")
+            fig = np.ravel(axes)[0].figure
+            fig.supxlabel(f"lag (saved draws, every {thin} iterations)")
             fig.tight_layout()
             pdf.savefig(fig)
             plt.close(fig)
