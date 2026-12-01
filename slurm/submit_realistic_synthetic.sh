@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run the realistic synthetics, from the repository root, one phase at a time:
 #   bash slurm/submit_realistic_synthetic.sh gauss_newton   Slurm, about 300 core-h
-#   bash slurm/submit_realistic_synthetic.sh chains         Slurm, 18 chains of 3.3 h
+#   bash slurm/submit_realistic_synthetic.sh chains         Slurm, 18 NUTS chains of minutes
 #   bash slurm/submit_realistic_synthetic.sh laplace        this shell, about 11 core-h
 #   bash slurm/submit_realistic_synthetic.sh summary        this shell, minutes
 # Every run is made on the Bermuda track and on the cross, with the GLORYS current

@@ -2,10 +2,10 @@
 
 Each seed generates one survey of DOGs 1, 3 and 4 (``PRESET`` with the current and
 gradient of ``OCEAN_MODEL``, on ``TRACK``) and samples it with ``RUN_VARIANT`` of
-``MCMC_sampler.RUN_VARIANTS``. Only inputs the real data supply from outside the
-sampler are replaced: the ESV table, DOG prior centres (truth plus
-``PRIOR_CENTER_ERROR_SD_M`` noise), alignment offsets (truth rounded to
-``OFFSET_ROUND_S``) and DOG 1's vessel positions for all DOGs.
+``MCMC_sampler.RUN_VARIANTS``, using the NUTS sampler of MCMC_Numpyro.py. Only
+inputs the real data supply from outside the sampler are replaced: the ESV table,
+DOG prior centres (truth plus ``PRIOR_CENTER_ERROR_SD_M`` noise), alignment offsets
+(truth rounded to ``OFFSET_ROUND_S``) and DOG 1's vessel positions for all DOGs.
 
 The full preset is inverted with the wrong-profile ``PROFILE_ERROR_TABLE``. ``ONLY``
 runs one error-budget group over the measurement floor, the floor alone ("floor"),
@@ -16,8 +16,8 @@ correct profile otherwise.
 Laplace approximation of each survey (seconds per survey): per seed and DOG, the
 posterior mean error, sd, interval coverage, dc error and noise. Chains check it on
 the first ``N_SURVEYS`` seeds: ``run_synthetic_chain`` writes
-``OUTPUT_DIR/<run>/seed<seed>_chain<chain>.npz`` and ``summarize`` pools them into
-``<run>.csv`` with the same columns.
+``OUTPUT_DIR/<run>_nuts/seed<seed>_chain<chain>.npz`` and ``summarize`` pools them
+into ``<run>.csv`` with the same columns.
 """
 
 import csv
@@ -28,6 +28,7 @@ import arviz as az
 import numpy as np
 
 from bermuda_data import gps_output_path
+from Inversion_Workflow.MCMC_Functions.MCMC_Numpyro import nuts_config, run_chain
 from Inversion_Workflow.MCMC_Functions.MCMC_sampler import (
     build_model,
     build_problem,
@@ -35,7 +36,6 @@ from Inversion_Workflow.MCMC_Functions.MCMC_sampler import (
     laplace_approximation,
     load_chain,
     RUN_VARIANTS,
-    run_chain,
     run_config,
     select_epochs,
 )
@@ -72,7 +72,7 @@ N_WORKERS = 10
 N_SURVEYS = 3
 N_CHAINS = 2
 FIRST_SEED = 0
-# Sampler overrides, e.g. {"n_burn": 2000, "n_samples": 2000} for a quick check.
+# Sampler overrides, e.g. {"n_burn": 100, "n_samples": 100} for a quick check.
 OVERRIDES = {}
 DOGS = (1, 3, 4)
 PRIOR_CENTER_ERROR_SD_M = 1.0
@@ -132,7 +132,7 @@ def synthetic_problem(seed):
     if "prior_lever_center_m" in RUN_VARIANTS[RUN_VARIANT]:
         true_lever = truths[0]["lever"].tolist()
         lever_center = {"prior_lever_center_m": true_lever, "start_lever": true_lever}
-    config = run_config(
+    config = nuts_config(
         RUN_VARIANT,
         {
             **lever_center,
@@ -189,14 +189,14 @@ def synthetic_problem(seed):
 
 def seed_paths(seed):
     """Truth file and chain files of one seed."""
-    folder = OUTPUT_DIR / run_name()
+    folder = OUTPUT_DIR / f"{run_name()}_nuts"
     return folder / f"seed{seed:04d}_truth.npz", [
         folder / f"seed{seed:04d}_chain{c:02d}.npz" for c in range(N_CHAINS)
     ]
 
 
 def run_synthetic_chain(seed, chain_index):
-    """Run (or resume) one chain on the survey of ``seed``; save the truth once."""
+    """Run one NUTS chain on the survey of ``seed``; save the truth once."""
     model, problem, truth = synthetic_problem(seed)
     truth_path, chain_paths = seed_paths(seed)
     truth_path.parent.mkdir(parents=True, exist_ok=True)

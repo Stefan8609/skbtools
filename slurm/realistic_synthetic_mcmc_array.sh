@@ -10,18 +10,18 @@
 # gradient, SYN_TRACK (bermuda | cross, default bermuda) the ship track, SYN_RUN a
 # variant of RUN_VARIANTS in MCMC_sampler.py (default ar1_common30) and SYN_ONLY one
 # error-budget group. Seed s is the same ocean on every track and variant, so
-# results pair by seed. Chains go to Bermuda_Data/Output/MCMC_Synthetic/
-# mcmc_<run>_<preset>_<track>[_only_<group>][_hycom]/.
-# Resubmitting resumes unfinished chains from their checkpoints.
+# results pair by seed. Chains (NUTS, MCMC_Numpyro.py) go to
+# Bermuda_Data/Output/MCMC_Synthetic/
+# mcmc_<run>_<preset>_<track>[_only_<group>][_hycom]_nuts/.
+# A task whose chain file exists does nothing, so resubmitting reruns only the
+# missing chains.
 #
-# --time: the same model on the real data takes 3.2-3.3 h per chain (440k
-# iterations, one core).
-#SBATCH --time=04:00:00
+#SBATCH --time=01:00:00
 #SBATCH --mem=4G
 #SBATCH --job-name=skb-synmcmc
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=1
+#SBATCH --cpus-per-task=2
 #SBATCH --output=slurm/logs/%x-%A_%a.out
 #SBATCH --mail-type=FAIL
 #SBATCH --mail-user=sk8609@princeton.edu
