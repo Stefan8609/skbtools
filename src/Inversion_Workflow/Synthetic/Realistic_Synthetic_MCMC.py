@@ -24,7 +24,6 @@ import csv
 import os
 from multiprocessing import Pool
 
-import arviz as az
 import numpy as np
 
 from bermuda_data import gps_output_path
@@ -285,6 +284,9 @@ def write_summary(rows, path):
 
 def summarize(seeds):
     """Write ``<run>.csv`` from the chains of every finished seed; return the rows."""
+    # Imported here so the chain tasks on the cluster do not need arviz.
+    import arviz as az
+
     rows = []
     for seed in seeds:
         truth_path, chain_paths = seed_paths(seed)
