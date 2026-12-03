@@ -2,9 +2,9 @@
 # Bermuda NUTS chains (NumPyro): one chain per Slurm array task.
 #
 # The array index sets each chain's seed, start point and output file
-# (Bermuda_Data/Output/MCMC_Chains/<MCMC_RUN>_nuts/chain_<index>.npz). MCMC_RUN picks
+# (Bermuda_Data/Output/MCMC_Chains/<MCMC_RUN>/chain_<index>.npz). MCMC_RUN picks
 # a variant from RUN_VARIANTS in src/Inversion_Workflow/MCMC_Functions/MCMC_sampler.py;
-# the run lengths are NUTS_RUN in MCMC_Numpyro.py. A task whose chain file exists
+# the run lengths are n_burn and n_samples in its CONFIG. A task whose chain file exists
 # does nothing, so resubmitting the same command reruns only the missing chains.
 #
 # Submit from the repository root, after the warm-up job (README, "Running on Adroit"):

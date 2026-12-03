@@ -1,0 +1,35 @@
+Write code in matplotlib to produce scientific figures for the journal Satellite Navigation. Analyze figures from other papers in this journal and GNSS-A as a whole to get an idea of the kind of figures we are looking for, and the style we desire.
+
+One figure that I saw once that was exceedingly beautiful was a 3d cloud of MCMC samples (lets say for DOG ENU) where the marginal distributions were projected as shadows on the walls below and to each side of the point cloud. Please attempt to make this based on examples of similar figures that you may have. In the projections include the error ellipses (and maybe some text giving the correlation between the two parameters).
+
+Make each figure answer a specific scientific question. The figure should center around the scientific message that it contains. Everything in the figure should work towards furthering the message.
+
+Make the layout and sizing fit well into the journal specificatons. Use a sans-serif font for easy viewing. Maintain a deliberate visual heirarchy. Do not clutter figures, or have them contain unnecessary information. Be deliberate with coloring.
+
+Use a render-inspect-revise loop. Pay specific attention to overlapping annotations, panel balance, colorbar proportions, tick placement, typography, and legibility. Ensure that each figure is optimized to the final manuscript size.
+
+After generating a suite of figures in an iteration, stop and give me room to comment on what I like, and what i want changed. With this build up an understanding of my goals, and update the figures from there.
+
+Use the necessary resources to accomplish this tasks, but find ways to optimize usage without loss of functionality. We want to stretch our usage as far as possible.
+
+-----------------------------------------------------------------------------
+
+I don't like these styles. Overall comments, they are far to minimalist and robotic. For some it's unclear what scientific question they're answering, and whether they are important at all. If you label the DOGS, don't change the font or color that this label is. Use standard font and black.
+
+Specific comments:
+
+Figure 1: I'd rather just have the trajectory with dogs placed. The dogs do not need to be different color and shape in this plot. Just one constant color and shape, with a the names of the dog's listed next to it. Please plot the bathymetry in the background with nice blue-ocean like coloring. Label the depth with a color bar. Remove all the panels on the right. Only the most important one matters.
+
+Figure 2: I also want information about the values for RMSE and circular variation as we appoint the correct offset. I want the x-axis values for these to extend further, so we get an idea of how big the minimum well is. I do like the idea of showing the residual ratios for the integer seconds around the optimum, to clearly show we can distinguish the minimum. I don't get an understanding of what is going on from the current panels. The right panel may be ok, but I don't like it at the moment.
+
+Figure 3: I already have existing residual plots. Try to align a bit closer to those. But I do like this overall comparison structure. I'd want you to add the pearson correlation between each of these black lines too. (What is the black line? A running median?)
+
+Figure 4: I don't know how important this figure is. We can assess with the new GNSS data that was just processed.
+
+Figure 5. Credible Level doesn't mean anything. Make this into posterior (or relative posterior). Make all the DOG labels at the top black. Does the font for these and the sd match the rest of the plots? Make each the standard deviation something like \sigma_E = *, \sigma_U = *,... Make the lighter colors in the center come out more in the 3-D plot. Give a better idea of density in both the 3-D and projections.
+
+Figure 6: I don't know what this plot is trying to show. I don't like the coloring and cluttered ellipses. Rethink what this is trying to portray.
+
+Figure 7: I also don't know what this is trying to show. Rethink it, and make the scientific message more clear from the plot itself.
+
+Figure 8: I like what this figure is trying to portray, but it doesn't do a good job at showing exactly what the message is. It's hard to follow the top panels into the bottom panels. Good idea but needs more work.

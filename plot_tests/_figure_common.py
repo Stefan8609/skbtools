@@ -43,11 +43,10 @@ MCMC_SYNTHETIC_DIR = REPO / "Bermuda_Data" / "Output" / "MCMC_Synthetic"
 # 30-min delta-c(t) windows plus a per-DOG offset, AR(1) noise, one dt per DOG.
 FINAL_SOLUTION = "MCMC posterior mean"
 FINAL_RUN = "ar1_common30"
-# delta-c is an empirical correction, not an oceanographic parameter.
-DC_NAME = "ESV correction"
+DC_NAME = "ESV bias"
 DC_SYMBOL = "δc"
 DT_SYMBOL = "δt"
-LEVER_LABELS = ("$l_x$", "$l_y$", "$l_z$")  # body frame
+LEVER_LABELS = ("$p_x$", "$p_y$", "$p_z$")  # components of p, body frame
 MINUS = "−"
 
 # One accent colour for the one thing the eye should find on a figure (the final
@@ -520,7 +519,7 @@ def vertical_travel_time_s(dog_ecef_m, transducer_ecef_m, sound_speed_mps):
 def window_steps(draws):
     """Posterior mean and sd of the step between consecutive windows.
 
-    draws is (n_draws, n_windows), e.g. the common ESV correction per window; step
+    draws is (n_draws, n_windows), e.g. the common ESV bias per window; step
     k is window k + 1 minus window k, so the result has n_windows - 1 entries.
     """
     draws = np.asarray(draws, dtype=float)

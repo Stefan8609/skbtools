@@ -69,7 +69,6 @@ def pooled_run(run_name):
         "drift_rate",
         "sigma_cm",
         "phi",
-        "sigma_white_cm",
         "esv_common",
         "loglike",
         "logpost",
@@ -78,8 +77,7 @@ def pooled_run(run_name):
     pooled = {
         key: np.concatenate([chain[key] for chain in chains])
         for key in per_draw
-        # sigma_white_cm exists only for "ar1_white" runs, esv_common only for
-        # "common_windows" runs.
+        # esv_common exists only for "common_windows" runs.
         if key in chains[0]
     }
     for key in (
@@ -90,7 +88,6 @@ def pooled_run(run_name):
         "CDOG_reference",
         "config_json",
         "t_mid_s",
-        "fixed_phi",
     ):
         pooled[key] = chains[0][key]
     pooled["time_bias"] = pooled["offsets_s"] - pooled["dt"]
@@ -185,11 +182,10 @@ def run_diagnostics(run_name, make_plots=True):
     )
     for chain in chains:
         print(
-            f"  {chain['path'].name}: "
-            f"{int(chain['n_done'])}/{int(chain['n_total'])} it, "
-            f"{chain['theta_samples'].shape[0]} saved draws, burn-in windows "
-            f"{np.round(chain['window_acceptance'], 3).tolist()}, sampling acceptance "
-            f"{float(chain['acceptance_rate_sampling']):.3f}"
+            f"  {chain['path'].name}: {chain['theta_samples'].shape[0]} draws, "
+            f"acceptance {float(chain['acceptance_rate_sampling']):.3f}, "
+            f"divergences {int(chain['n_diverging'])}, mean leapfrog steps "
+            f"{float(np.mean(chain['num_steps'])):.1f}"
         )
 
     rows = diagnose(chains)
@@ -219,10 +215,10 @@ def run_diagnostics(run_name, make_plots=True):
 
 if __name__ == "__main__":
     RUN_NAMES = [
+        "ar1_common30",
+        "ar1_common30_drift",
         "ar1",
-        "ar1_common15",
-        "ar1_white",
-        "ar1_white_common30",
+        "ar1_splits1",
         "iid",
     ]
 

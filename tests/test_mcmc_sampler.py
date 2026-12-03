@@ -69,12 +69,8 @@ def synthetic_problem(num_esv_splits=1, n_arrivals=60):
         "start_CDOG_aug": [[0.1, -0.1, 0.05]],
         "start_esv_bias": [0.0],
         "prior_CDOG_aug_center_m": [[0.0, 0.0, 0.0]],
-        "n_burn": 30,
-        "n_samples": 20,
-        "thin": 2,
-        "first_adapt_window": 5,
-        "checkpoint_every": 10,
-        "log_every": 1000,
+        "n_burn": 100,
+        "n_samples": 50,
     }
     problem = ms.build_problem(
         config,
@@ -182,76 +178,22 @@ def test_prior_matches_configuration():
     assert ms.log_prior(out_of_bounds, model) == -np.inf
 
 
+def test_run_config_names_the_output_folder_and_likelihoods_are_checked():
+    config = ms.run_config("ar1_splits8")
+
+    assert config["run_name"] == "ar1_splits8"
+    assert config["num_esv_splits"] == 8 and ms.run_config("ar1")["num_esv_splits"] == 4
+    assert ms.run_config("ar1", {"run_name": "test"})["run_name"] == "test"
+    with pytest.raises(ValueError, match="likelihood must be one of"):
+        ms.build_model({**config, "likelihood": "ar1_white"})
+    with pytest.raises(ValueError, match="Unknown run variant"):
+        ms.run_config("ar1_white")
+
+
 def test_moon_pool_helper_reproduces_lever_prior_center():
     center = moon_pool_center_body_frame()
 
     assert np.round(center, 1).tolist() == ms.PRIOR_LEVER_CENTER_M[:2]
-
-
-def test_same_seed_gives_same_chain(tmp_path):
-    config, problem = synthetic_problem()
-    runs = {}
-    for name, chain_index in (("a", 0), ("b", 0), ("c", 1)):
-        ms.run_chain(
-            chain_index, ms.build_model(config), problem, tmp_path / f"{name}.npz"
-        )
-        runs[name] = np.load(tmp_path / f"{name}.npz")
-
-    assert np.array_equal(runs["a"]["theta_samples"], runs["b"]["theta_samples"])
-    assert np.array_equal(runs["a"]["burnin_theta"], runs["b"]["burnin_theta"])
-    assert not np.array_equal(runs["a"]["start_theta"], runs["c"]["start_theta"])
-
-
-def test_resume_from_checkpoint_matches_uninterrupted_run(tmp_path):
-    config, problem = synthetic_problem()
-    ms.run_chain(0, ms.build_model(config), problem, tmp_path / "full.npz")
-    # Stop inside an adaptation window, then inside the sampling phase, then finish.
-    for stop_at in (12, 40, None):
-        ms.run_chain(
-            0,
-            ms.build_model(config),
-            problem,
-            tmp_path / "resumed.npz",
-            stop_at=stop_at,
-        )
-    full = ms.load_chain(tmp_path / "full.npz")
-    resumed = ms.load_chain(tmp_path / "resumed.npz")
-
-    assert int(resumed["n_done"]) == 50
-    for key in (
-        "theta_samples",
-        "logpost",
-        "loglike",
-        "burnin_theta",
-        "dt",
-        "state_proposal_cov",
-        "state_theta",
-        "window_acceptance",
-    ):
-        np.testing.assert_array_equal(full[key], resumed[key], err_msg=key)
-    assert str(full["state_rng"]) == str(resumed["state_rng"])
-
-
-def test_load_chain_rebuilds_the_unsaved_named_arrays(tmp_path):
-    config, problem = synthetic_problem()
-    model = ms.build_model(config)
-    ms.run_chain(0, model, problem, tmp_path / "chain.npz")
-
-    with np.load(tmp_path / "chain.npz") as saved:
-        assert "lever" not in saved.files and "esv_bias" not in saved.files
-        expected = ms.derived_outputs(saved["theta_samples"], model, problem)
-    chain = ms.load_chain(tmp_path / "chain.npz")
-    for key, value in expected.items():
-        np.testing.assert_array_equal(chain[key], value, err_msg=key)
-
-
-def test_resume_refuses_a_changed_configuration(tmp_path):
-    config, problem = synthetic_problem()
-    ms.run_chain(0, ms.build_model(config), problem, tmp_path / "chain.npz", stop_at=20)
-
-    changed = {**config, "prior_lever_sd_m": [1.0, 1.0, 2.0]}
-    with pytest.raises(ValueError, match="different configuration"):
-        ms.run_chain(0, ms.build_model(changed), problem, tmp_path / "chain.npz")
 
 
 def test_residual_jacobian_time_bias_column_is_the_range_scale():
@@ -297,115 +239,6 @@ def test_residual_jacobian_matches_central_differences():
         )
 
 
-def test_ar1_white_likelihood_matches_dense_gaussian():
-    # Two segments ([0:4] and [4:6]); AR(1) sd 3 cm, phi 0.7, white-noise sd 1.5 cm.
-    residuals = np.array([1.0, 2.5, -0.5, 0.8, 3.0, 1.0])
-    segment_start = np.array([True, False, False, False, True, False])
-    problem = {"segment_start": segment_start, "pair_dog": np.zeros(6, dtype=np.int64)}
-    sigma, phi, white = np.array([3.0]), np.array([0.7]), np.array([1.5])
-    cov = np.zeros((6, 6))
-    for block in (range(0, 4), range(4, 6)):
-        for i in block:
-            for k in block:
-                cov[i, k] = sigma[0] ** 2 * phi[0] ** abs(i - k)
-    cov += white[0] ** 2 * np.eye(6)
-    expected = -0.5 * (
-        np.linalg.slogdet(cov)[1] + residuals @ np.linalg.solve(cov, residuals)
-    )
-
-    whitened, innovation_sd = ms.whiten_residuals(residuals, problem, sigma, phi, white)
-    value = -0.5 * np.dot(whitened, whitened) - np.sum(np.log(innovation_sd))
-
-    assert value == pytest.approx(expected, rel=1e-12)
-
-
-def test_ar1_white_reduces_to_ar1_and_to_iid():
-    rng = np.random.default_rng(3)
-    residuals = rng.normal(0.0, 10.0, 40)
-    pair_dog = np.repeat([0, 1], 20).astype(np.int64)
-    segment_start = np.zeros(40, dtype=bool)
-    segment_start[[0, 12, 20]] = True
-    problem = {"segment_start": segment_start, "pair_dog": pair_dog}
-    sigma, phi = np.array([8.0, 12.0]), np.array([0.6, 0.9])
-
-    def loglike(w, sd):
-        return -0.5 * np.dot(w, w) - np.sum(np.log(sd))
-
-    no_white = loglike(*ms.whiten_residuals(residuals, problem, sigma, phi, 0 * sigma))
-    ar1 = ms.ar1_log_likelihood(residuals, segment_start, pair_dog, sigma, phi)
-    assert no_white == pytest.approx(ar1, rel=1e-12)
-
-    white = np.array([3.0, 4.0])
-    no_phi = loglike(*ms.whiten_residuals(residuals, problem, sigma, 0 * phi, white))
-    total_sd = np.sqrt(sigma**2 + white**2)[pair_dog]
-    iid = -0.5 * np.sum((residuals / total_sd) ** 2) - np.sum(np.log(total_sd))
-    assert no_phi == pytest.approx(iid, rel=1e-12)
-
-
-def test_ar1_white_and_split_variants_leave_older_runs_unchanged():
-    for variant in ("iid_fixed", "iid", "ar1", "ar1_drift"):
-        assert "prior_log_sigma_white_center" not in ms.run_config(variant)
-        assert ms.run_config(variant)["num_esv_splits"] == 4
-
-    layout, names = ms.parameter_layout(ms.run_config("ar1_white_splits8"))
-    assert layout["esv_bias"].stop - layout["esv_bias"].start == 3 * 8
-    assert names[layout["log_sigma_white"]][0] == "log_sigma_white_cm_DOG1"
-    assert ms.run_config("ar1_splits16")["n_samples"] == 400000
-
-    for variant, splits in (
-        ("ar1_white_drift", 4),
-        ("ar1_white_drift_splits1", 1),
-        ("ar1_white_drift_splits8", 8),
-    ):
-        config = ms.run_config(variant)
-        assert config["likelihood"] == "ar1_white" and config["clock_drift"]
-        assert config["num_esv_splits"] == splits
-        assert config["n_burn"] == 40000
-
-
-def test_ar1_white_chain_runs_and_resumes(tmp_path):
-    config, problem = synthetic_problem()
-    # The variant sets the production burn-in (40000); keep the short test one.
-    config = {
-        **config,
-        **ms.RUN_VARIANTS["ar1_white"],
-        "num_esv_splits": 1,
-        "n_burn": config["n_burn"],
-    }
-    ms.run_chain(0, ms.build_model(config), problem, tmp_path / "full.npz")
-    for stop_at in (12, None):
-        ms.run_chain(
-            0,
-            ms.build_model(config),
-            problem,
-            tmp_path / "resumed.npz",
-            stop_at=stop_at,
-        )
-    full = ms.load_chain(tmp_path / "full.npz")
-    resumed = ms.load_chain(tmp_path / "resumed.npz")
-
-    assert full["sigma_white_cm"].shape == (10, 1)
-    assert np.all(np.isfinite(full["logpost"]))
-    np.testing.assert_array_equal(full["theta_samples"], resumed["theta_samples"])
-
-
-def test_atanh_phi_prior_is_uniform_in_phi():
-    model = ms.build_model(ms.run_config("ar1_white"))
-    index = model["layout"]["atanh_phi"].start
-    theta = np.where(np.isfinite(model["prior_center"]), model["prior_center"], 0.0)
-
-    def log_prior_at(phi):
-        moved = theta.copy()
-        moved[index] = np.arctanh(phi)
-        return ms.log_prior(moved, model)
-
-    # Density in atanh(phi) = uniform density in phi times d phi / d atanh(phi).
-    assert log_prior_at(0.99) - log_prior_at(0.5) == pytest.approx(
-        np.log(1 - 0.99**2) - np.log(1 - 0.5**2)
-    )
-    assert log_prior_at(0.99995) == -np.inf
-
-
 def test_single_dog_variants_keep_that_dogs_entries():
     """Per-DOG runs (own lever arm, R4 5) slice every per-DOG entry of CONFIG."""
     config = ms.run_config("ar1_dog3")
@@ -421,17 +254,6 @@ def test_single_dog_variants_keep_that_dogs_entries():
     halves = [ms.run_config(f"ar1_common30_half{k}") for k in (1, 2)]
     assert halves[0]["gps_time_window_s"][1] == halves[1]["gps_time_window_s"][0]
     assert ms.CONFIG["gps_time_window_s"] is None
-
-
-def test_resume_refuses_changed_input_files(tmp_path):
-    """A chain sampled on another ESV table must not count as finished."""
-    config, problem = synthetic_problem()
-    problem["input_files"] = {"esv_table": {"path": "table.mat", "sha256": "old"}}
-    ms.run_chain(0, ms.build_model(config), problem, tmp_path / "chain.npz", stop_at=20)
-
-    problem["input_files"] = {"esv_table": {"path": "table.mat", "sha256": "new"}}
-    with pytest.raises(ValueError, match="different input files"):
-        ms.run_chain(0, ms.build_model(config), problem, tmp_path / "chain.npz")
 
 
 def test_time_block_mask_splits_into_alternating_blocks():

@@ -114,12 +114,12 @@ def main():
         ax.set_xlim(-SCAN_HALF_WIDTH_S, SCAN_HALF_WIDTH_S)
         ax.set_xlabel(SHIFT_LABEL)
     ax_a.set_ylabel("Circular variance $v^\\circ$")
-    ax_b.set_ylabel("RMSE $R$ (ms)")
+    ax_b.set_ylabel("RMSE (ms)")
 
     ax_c.set_xticks(np.arange(-5, 6))
     ax_c.set_ylim(bottom=0.0)
     ax_c.set_xlabel(SHIFT_LABEL)
-    ax_c.set_ylabel("Fitted RMSE $R$ (ms)")
+    ax_c.set_ylabel("Fitted RMSE (ms)")
     ax_c.legend(loc="upper center")
 
     arrivals, epochs, travel_times, offset_s = load_alignment_inputs(MECHANISM_DOG)

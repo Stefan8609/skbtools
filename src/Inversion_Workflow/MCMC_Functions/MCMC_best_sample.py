@@ -187,8 +187,6 @@ def plot_run_best_sample(run_name, DOG_num, loglike=False):
     chain = pooled_run(run_name)
     config = json.loads(str(chain["config_json"]))
     model, problem = ms.setup_bermuda(config)
-    if chain["fixed_phi"].size:
-        model["fixed_phi"] = chain["fixed_phi"]
     best = np.argmax(chain["loglike"] if loglike else chain["logpost"])
     theta = chain["theta_samples"][best]
     j = config["dogs"].index(DOG_num)

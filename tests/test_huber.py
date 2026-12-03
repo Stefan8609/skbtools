@@ -68,9 +68,7 @@ def test_huber_density_integrates_to_one():
     assert np.sum(density) * (z[100] - z[0]) == pytest.approx(1.0, abs=1e-4)
 
 
-def test_huber_needs_an_iid_or_ar1_likelihood():
-    with pytest.raises(ValueError, match="huber"):
-        ms.build_model(ms.run_config("ar1_white", {"robust": "huber"}))
+def test_robust_mode_is_checked():
     with pytest.raises(ValueError, match="robust"):
         ms.build_model(ms.run_config("ar1", {"robust": "student"}))
     assert ms.run_config("ar1_common30_huber")["robust"] == "huber"

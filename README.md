@@ -33,16 +33,18 @@ short configuration block under `if __name__ == "__main__":`.
    `Inversion/Numba_xAline_Annealing_bias.py` (simulated annealing for the
    lever arm). `run_inversion.py` runs any of these from one settings block
    (next section).
-4. **MCMC:** `Inversion_Workflow/MCMC_Functions/MCMC_sampler.py` (one chain per
-   process; see "Running on Adroit"). `run_local_chains.py` in the same folder
-   runs a few chains in parallel on one machine. `MCMC_diagnostics.py` combines
-   the chains of a run (ArviZ rank-normalized split R-hat, bulk and tail ESS,
-   acceptance, trace and autocorrelation plots); `MCMC_posterior_summary.py`
-   writes the posterior tables (Table 1 layout, lever arm against its prior,
-   prior sensitivity) and the linearized comparison at the MAP. Both write to
-   `Output/MCMC_Chains/<run>/analysis/`. `plotting/MCMC_model_comparison.py`
-   overlays the vertical, dt and dc posteriors of runs with different noise
-   models. The Fig. 7-9 scripts read a pooled run with `pooled_run(<run>)`.
+4. **MCMC:** `Inversion_Workflow/MCMC_Functions/MCMC_Numpyro.py` samples the
+   posterior with NumPyro's No-U-Turn sampler, one chain per process (see "Running
+   MCMC chains"). `MCMC_sampler.py` in the same folder defines the model: run
+   variants, fixed pairs, priors, the forward model and the Laplace approximation.
+   `MCMC_diagnostics.py` combines the chains of a run (ArviZ rank-normalized split
+   R-hat, bulk and tail ESS, acceptance, divergences, trace and autocorrelation
+   plots); `MCMC_posterior_summary.py` writes the posterior tables (Table 1 layout,
+   lever arm against its prior, prior sensitivity) and the linearized comparison at
+   the MAP. Both write to `Output/MCMC_Chains/<run>/analysis/`.
+   `plotting/MCMC_model_comparison.py` overlays the vertical, dt and dc posteriors
+   of runs with different noise models. The Fig. 7-9 scripts read a pooled run with
+   `pooled_run(<run>)`.
 5. **Plots:** see the figure map below.
 
 The Puerto Rico workflow follows the same order in `Inversion_Workflow/PuertoRico/`
@@ -99,60 +101,37 @@ to repeat it with `METHOD = "joint_annealing"`.
 
 ## Running MCMC chains
 
-Each chain is one process. A run is a variant of `RUN_VARIANTS` in
+A run is a variant of `RUN_VARIANTS` in
 `Inversion_Workflow/MCMC_Functions/MCMC_sampler.py` applied to its `CONFIG`; the
 final model is `ar1_common30` (AR(1) noise, 30-min dc windows shared by the DOGs).
-Chains are written to `Bermuda_Data/Output/MCMC_Chains/<run>/chain_<NN>.npz`, and
-rerunning the same run resumes every chain from its last checkpoint.
+`MCMC_Numpyro.py` samples it with NumPyro's No-U-Turn sampler, using a JAX copy of
+the travel-time model. Each chain starts from a draw of the Laplace approximation;
+the mass matrix is fixed at the inverse Hessian of the log posterior at the mode,
+and NumPyro adapts the step size. `n_burn` and `n_samples` in `CONFIG` set the
+warm-up and the number of draws (500 + 1000 per chain, about 3 minutes on a
+laptop).
 
-**On one machine.** `run_local_chains.py` runs a few shorter chains in parallel.
-Edit its settings (`VARIANTS`, `CHAIN_INDICES`, `N_PROCESSES`, `N_BURN`,
-`N_SAMPLES`, and model or prior overrides, where `None` keeps the variant's value)
-and run from `src/`:
-
-```bash
-cd src
-python -m Inversion_Workflow.MCMC_Functions.run_local_chains
-```
-
-It prints the configuration it runs, writes to `<variant>_local` (`RUN_SUFFIX`),
-apart from the cluster runs, and ends with a table of speed and acceptance per
-chain.
-
-**On Adroit (Slurm).** `slurm/mcmc_warmup.sh` compiles the Numba kernels, then
-`slurm/mcmc_array.sh` runs one chain per array task, with `MCMC_RUN` naming the
-variant:
-
-```bash
-warmup=$(sbatch --parsable slurm/mcmc_warmup.sh)
-sbatch --dependency=afterok:$warmup --export=ALL,MCMC_RUN=ar1_common30 slurm/mcmc_array.sh
-```
-
-Setup, data, monitoring and resuming are under "Running on Adroit" below.
-`MCMC_diagnostics.py` and `MCMC_posterior_summary.py` then combine the chains of a
-run (pipeline step 4).
-
-**NUTS (NumPyro).** `MCMC_Numpyro.py` samples the same model, priors and fixed
-pairs with NumPyro's No-U-Turn sampler, using a JAX copy of the travel-time model.
-It supports the `iid` and `ar1` likelihoods (ESV splits or common windows, clock
-drift, Huber), not `iid_fixed` or `ar1_white`. Each chain starts from a draw of the
-Laplace approximation, whose covariance is the mass matrix; NumPyro adapts the step
-size. `NUTS_RUN` at the top of the file sets the warm-up and number of draws
-(500 + 1000 per chain, about 3 minutes on a laptop). Chains go to `<variant>_nuts/` with the same
-keys as the Metropolis chains, so the diagnostics and summary scripts read them
-as they are. One chain locally, from `src/`:
+Each chain is one process: `MCMC_RUN` names the variant and
+`SLURM_ARRAY_TASK_ID` the chain (seed, start point and output file). Chains are
+written to `Bermuda_Data/Output/MCMC_Chains/<variant>/chain_<NN>.npz`. One
+chain locally, from `src/`:
 
 ```bash
 MCMC_RUN=ar1_common30 SLURM_ARRAY_TASK_ID=0 python -m Inversion_Workflow.MCMC_Functions.MCMC_Numpyro
 ```
 
-On Adroit, after the same warm-up job:
+On Adroit, `slurm/mcmc_warmup.sh` compiles the Numba kernels, then
+`slurm/mcmc_numpyro_array.sh` runs one chain per array task:
 
 ```bash
+warmup=$(sbatch --parsable slurm/mcmc_warmup.sh)
 sbatch --dependency=afterok:$warmup --export=ALL,MCMC_RUN=ar1_common30 slurm/mcmc_numpyro_array.sh
 ```
 
 A task whose chain file exists does nothing; delete the file to rerun a chain.
+Setup, data and monitoring are under "Running on Adroit" below.
+`MCMC_diagnostics.py` and `MCMC_posterior_summary.py` then combine the chains of a
+run (pipeline step 4).
 
 ## Figures and tables of the paper
 
@@ -195,18 +174,13 @@ The Fig. 7 chain (`Output/mcmc_chain_1_22_new_MCMC_long.npz`) was produced by
 The MCMC runs one chain per Slurm array task. `SLURM_ARRAY_TASK_ID` sets each
 chain's seed, overdispersed start point and output file, and the environment
 variable `MCMC_RUN` picks a run variant from `RUN_VARIANTS` in `MCMC_sampler.py`:
-the noise models `iid_fixed`, `iid`, `ar1`, `ar1_drift` and `ar1_white` (AR(1)
-plus white noise), the ESV-split test `ar1_splits{1,8,16}` and
-`ar1_white_splits{1,8,16}` (the default is 4 splits per DOG), and clock drift
-under AR(1) plus white noise, `ar1_white_drift` and
-`ar1_white_drift_splits{1,8}`. The white-noise
-variants burn in for 40k iterations and the 16-split variants run longer
-(`ar1_white_splits16`: 680k iterations, about 6 h per chain on Adroit).
-Everything else, including priors,
-iteration counts and thinning, is the `CONFIG` block at the top of
-`MCMC_sampler.py`. Edit it before submitting, not while jobs are queued: tasks
-read the file when they start. Each chain records its configuration and git
-commit, and a resumed chain refuses a changed configuration.
+the noise models `iid` and `ar1`, the ESV-split test `ar1_splits{1,8,16}` (the
+default is 4 splits per DOG), clock drift (`ar1_drift`, `ar1_common30_drift`), the
+common-window models `ar1_common{15,30,60}`, and the subsets of the final model
+(halves, alternating blocks, legs, single DOGs). Everything else, including priors
+and chain lengths, is the `CONFIG` block at the top of `MCMC_sampler.py`. Edit it
+before submitting, not while jobs are queued: tasks read the file when they start.
+Each chain records its configuration and git commit.
 
 **1. Clone** (on the Adroit login node):
 
@@ -234,47 +208,46 @@ rsync -avR Bermuda_Data/ESV_Tables/global_table_esv_extended.mat Bermuda_Data/GP
 
 Each chain stores the SHA-256 of these files in its metadata.
 
-**3. Environment** (Python 3.9-3.11):
+**3. Environment** (Python 3.10 or later, with `jax` and `numpyro`):
 
 ```bash
 module load anaconda3/<VERSION>
 python -m venv .venv
 .venv/bin/pip install -e ".[test]"
-.venv/bin/python -m pytest -q tests/test_mcmc_sampler.py tests/test_find_esv.py
+.venv/bin/python -m pytest -q tests/test_mcmc_sampler.py tests/test_mcmc_numpyro.py
 ```
 
-Fill in the placeholders in `slurm/mcmc_warmup.sh` and `slurm/mcmc_array.sh`:
-account, partition, time, memory (2G is ample) and environment activation.
+Fill in the placeholders in `slurm/mcmc_warmup.sh` and
+`slurm/mcmc_numpyro_array.sh`: account, partition, time, memory and environment
+activation.
 
 **4. Submit.** The warm-up job compiles the Numba kernels once. The arrays wait
 for it, so their tasks do not all compile at the same time.
 
 ```bash
 warmup=$(sbatch --parsable slurm/mcmc_warmup.sh)
-sbatch --dependency=afterok:$warmup --export=ALL,MCMC_RUN=ar1 slurm/mcmc_array.sh
-sbatch --dependency=afterok:$warmup --export=ALL,MCMC_RUN=ar1_drift slurm/mcmc_array.sh
+sbatch --dependency=afterok:$warmup --export=ALL,MCMC_RUN=ar1_common30 slurm/mcmc_numpyro_array.sh
+sbatch --dependency=afterok:$warmup --export=ALL,MCMC_RUN=ar1_common30_drift slurm/mcmc_numpyro_array.sh
 ```
 
-Change the array size with `--array=0-15`. A task on a node with a different CPU
-type may recompile, which takes under a minute.
+Change the array size with `--array=0-15`. The cluster limits how many tasks one
+user may have queued, so a long list of variants may need submitting in batches.
 
-**5. Monitor.** Each task logs its acceptance rate, log posterior, sigma and speed
-every `log_every` iterations, and the end of every adaptation window:
+**5. Monitor.** Each task ends its log with one line: draws, sampling time,
+acceptance, step size, mean leapfrog steps and divergences.
 
 ```bash
 squeue -u $USER
-tail -f slurm/logs/skb-mcmc-<JOBID>_<TASK>.out
+tail -qn 1 slurm/logs/skb-nuts-*.out
 sacct -j <JOBID> --format=JobID,State,Elapsed,MaxRSS
 ```
 
-Chains are written to `Bermuda_Data/Output/MCMC_Chains/<MCMC_RUN>/chain_<NN>.npz`
-every `checkpoint_every` iterations. `n_done` and `n_total` in the file give
-progress.
+Chains are written to
+`Bermuda_Data/Output/MCMC_Chains/<MCMC_RUN>/chain_<NN>.npz` when they finish.
 
-**6. Resume.** If tasks hit the time limit, resubmit the same command, or only
-the unfinished indices, e.g. `--array=3,5`. Each task continues from its last
-checkpoint and reproduces an uninterrupted run exactly; finished chains exit
-immediately. To start a run over, use a new `run_name` or delete its folder.
+**6. Rerun.** A chain is a few minutes, so there are no checkpoints. Resubmitting
+the same command runs only the chains whose files are missing. To start a run
+over, delete its folder.
 
 **7. Copy the chains back:**
 

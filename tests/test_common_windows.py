@@ -184,8 +184,6 @@ def test_build_model_needs_edges_and_rejects_bad_combinations():
     edges = {"esv_window_edges_s": [0.0, 1.0, 2.0]}
     with pytest.raises(ValueError, match="num_esv_splits = 1"):
         ms.build_model({**config, **edges, "num_esv_splits": 4})
-    with pytest.raises(ValueError, match="sampled-noise"):
-        ms.build_model({**config, **edges, "likelihood": "iid_fixed"})
     with pytest.raises(ValueError, match="esv_model"):
         ms.build_model({**config, **edges, "esv_model": "windows"})
 

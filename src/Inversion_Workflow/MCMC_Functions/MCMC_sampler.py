@@ -1,6 +1,10 @@
-"""Adaptive Metropolis sampler for the joint Bermuda model (DOGs 1, 3, 4).
+"""Model of the joint Bermuda inversion (DOGs 1, 3, 4), sampled by MCMC_Numpyro.py.
 
-Sampled vector ``theta``, in order:
+Holds the run configuration and variants, the fixed-pair problem, the parameter
+layout and priors, the NumPy/Numba forward model, likelihood and Laplace
+approximation, and the chain-file reader.
+
+Parameter vector ``theta``, in order:
 
 - ``lever`` (3): GPS1-to-transducer lever arm, body frame, m.
 - ``CDOG_aug`` (n_dogs, 3): DOG positions, ECEF offsets from ``CDOG_reference``, m.
@@ -10,11 +14,11 @@ Sampled vector ``theta``, in order:
   windows shared by all DOGs.
 - ``time_bias`` (n_dogs): internal clock correction, s.
 - ``drift_rate`` (n_dogs, optional): clock drift, s/s.
-- Noise parameters per DOG, depending on the likelihood: ``log_sigma`` (log cm),
-  ``phi`` or ``atanh_phi`` (AR(1) correlation) and ``log_sigma_white`` (log cm).
+- Noise parameters per DOG: ``log_sigma`` (log cm) and, for likelihood "ar1",
+  ``phi`` (AR(1) correlation).
 
-With ``robust`` "huber" (likelihoods "iid" and "ar1") the AR(1) innovations follow
-a Huber density instead of a Gaussian, and sigma is the scale of that density.
+With ``robust`` "huber" the AR(1) innovations follow a Huber density instead of a
+Gaussian, and sigma is the scale of that density.
 
 Sign convention: ``T_obs = (t_DOG - offset) - t_GPS + time_bias``; outputs report
 the clock offset ``dt = offset - time_bias`` (with drift,
@@ -28,17 +32,11 @@ likelihood is continuous in the parameters. Residuals are cm of range at
 import hashlib
 import json
 import math
-import os
-import platform
 import subprocess
-import sys
-import time
 from pathlib import Path
 
-import numba
 import numpy as np
 import scipy.io as sio
-from numba import njit
 
 from Inversion_Workflow.Forward_Model.Calculate_Times_Bias import (
     calculateTimesRayTracing_Bias_Real,
@@ -73,7 +71,7 @@ from bermuda_data import (
 )
 
 RANGE_CM_PER_S = NOMINAL_SOUND_SPEED_MPS * 100.0
-LIKELIHOOD_MODES = ("iid_fixed", "iid", "ar1", "ar1_white")
+LIKELIHOOD_MODES = ("iid", "ar1")
 ROBUST_MODES = (None, "huber")
 
 # Lever-arm prior, body frame, m from GPS1. Horizontal: the moon-pool center from
@@ -82,19 +80,15 @@ ROBUST_MODES = (None, "huber")
 PRIOR_LEVER_CENTER_M = [-13.1, 9.7, -14.0]
 PRIOR_LEVER_SD_M = [0.5, 0.5, 2.0]
 
-# Run definition; JSON-serializable because it is saved with each chain and
-# checked on resume.
+# Run definition; JSON-serializable because it is saved with each chain.
 CONFIG = {
     "run_name": "bermuda_ar1",
-    # "iid_fixed" (sigma = fixed_sigma_cm), "iid", "ar1" or "ar1_white".
+    # "iid" or "ar1".
     "likelihood": "ar1",
-    "fixed_sigma_cm": 20.0,
     # None: Gaussian innovations. "huber": Huber innovations with tuning constant
-    # huber_k (in units of sigma), down-weighting large residuals ("iid", "ar1").
+    # huber_k (in units of sigma), down-weighting large residuals.
     "robust": None,
     "huber_k": HUBER_K,
-    # Fix phi at its mode estimate instead of sampling it.
-    "fix_phi": False,
     # A gap longer than this starts a new AR(1) segment.
     "ar1_gap_threshold_s": 30.0,
     # Linear clock drift per DOG.
@@ -143,30 +137,15 @@ CONFIG = {
     "prior_log_sigma_center": float(np.log(20.0)),
     "prior_log_sigma_sd": 1.0,
     "prior_phi_bounds": [-0.999, 0.999],
-    "n_burn": 20000,
-    "n_samples": 200000,
-    "thin": 10,
-    "first_adapt_window": 1000,
-    # Last part of burn-in in which only the proposal scale adapts.
-    "scale_only_fraction": 0.2,
-    "target_acceptance": 0.234,
+    # NUTS warm-up iterations and draws per chain; every draw is kept.
+    "n_burn": 500,
+    "n_samples": 1000,
+    "thin": 1,
+    # Chains start this many Laplace sds from the mode.
     "overdispersion": 3.0,
     "seed": 20261116,
-    "checkpoint_every": 5000,
-    "log_every": 1000,
 }
 
-# AR(1) plus white noise. phi near 1 mixes slowly, hence the longer burn-in.
-AR1_WHITE = {
-    "likelihood": "ar1_white",
-    "prior_log_sigma_white_center": float(np.log(20.0)),
-    "prior_log_sigma_white_sd": 1.0,
-    "prior_phi_bounds": [-0.9999, 0.9999],
-    "n_burn": 40000,
-}
-# Longer runs for high-dimensional variants.
-LONG_RUN = {"n_burn": 40000, "n_samples": 400000}
-WHITE_LONG_RUN = {"n_burn": 80000, "n_samples": 600000}
 # One dc(t) series shared by all DOGs on fixed GPS-time windows, plus a dc per DOG.
 COMMON_WINDOWS = {
     "esv_model": "common_windows",
@@ -177,47 +156,17 @@ COMMON_WINDOWS = {
 }
 
 RUN_VARIANTS = {
-    "iid_fixed": {"likelihood": "iid_fixed"},
     "iid": {"likelihood": "iid"},
     "ar1": {"likelihood": "ar1"},
     "ar1_drift": {"likelihood": "ar1", "clock_drift": True},
     "ar1_splits1": {"likelihood": "ar1", "num_esv_splits": 1},
     "ar1_splits8": {"likelihood": "ar1", "num_esv_splits": 8},
-    "ar1_splits16": {"likelihood": "ar1", "num_esv_splits": 16, **LONG_RUN},
-    "ar1_white": AR1_WHITE,
-    "ar1_white_splits1": {**AR1_WHITE, "num_esv_splits": 1},
-    "ar1_white_splits8": {**AR1_WHITE, "num_esv_splits": 8},
-    "ar1_white_splits16": {**AR1_WHITE, "num_esv_splits": 16, **WHITE_LONG_RUN},
-    # No 16-split drift run: DOG 4 has two empty 16-split blocks.
-    "ar1_white_drift": {**AR1_WHITE, "clock_drift": True},
-    "ar1_white_drift_splits1": {**AR1_WHITE, "clock_drift": True, "num_esv_splits": 1},
-    "ar1_white_drift_splits8": {**AR1_WHITE, "clock_drift": True, "num_esv_splits": 8},
-    "ar1_common30": {"likelihood": "ar1", **COMMON_WINDOWS, **LONG_RUN},
-    "ar1_common30_drift": {
-        "likelihood": "ar1",
-        **COMMON_WINDOWS,
-        "clock_drift": True,
-        **LONG_RUN,
-    },
-    "ar1_common60": {
-        "likelihood": "ar1",
-        **COMMON_WINDOWS,
-        "esv_window_s": 3600.0,
-        **LONG_RUN,
-    },
-    "ar1_common15": {
-        "likelihood": "ar1",
-        **COMMON_WINDOWS,
-        "esv_window_s": 900.0,
-        **LONG_RUN,
-    },
-    "ar1_white_common30": {**AR1_WHITE, **COMMON_WINDOWS, **WHITE_LONG_RUN},
-    "ar1_common30_huber": {
-        "likelihood": "ar1",
-        **COMMON_WINDOWS,
-        "robust": "huber",
-        **LONG_RUN,
-    },
+    "ar1_splits16": {"likelihood": "ar1", "num_esv_splits": 16},
+    "ar1_common30": {"likelihood": "ar1", **COMMON_WINDOWS},
+    "ar1_common30_drift": {"likelihood": "ar1", **COMMON_WINDOWS, "clock_drift": True},
+    "ar1_common60": {"likelihood": "ar1", **COMMON_WINDOWS, "esv_window_s": 3600.0},
+    "ar1_common15": {"likelihood": "ar1", **COMMON_WINDOWS, "esv_window_s": 900.0},
+    "ar1_common30_huber": {"likelihood": "ar1", **COMMON_WINDOWS, "robust": "huber"},
 }
 # Repeatability: survey halves split at the median GPS epoch of the DOG 1 file.
 HALF_SPLIT_GPS_S = 50423.5
@@ -285,7 +234,7 @@ for _dog in (1, 3, 4):
 def run_config(variant, overrides=None):
     """CONFIG with ``RUN_VARIANTS[variant]`` and ``overrides`` applied.
 
-    ``run_name`` defaults to the variant name.
+    ``run_name`` defaults to the variant name; it is the output folder of the run.
     """
     if variant not in RUN_VARIANTS:
         raise ValueError(
@@ -645,16 +594,9 @@ def parameter_layout(config):
     blocks.append(("time_bias", [f"time_bias_internal_DOG{dog}" for dog in dogs]))
     if config["clock_drift"]:
         blocks.append(("drift_rate", [f"drift_rate_DOG{dog}" for dog in dogs]))
-    if config["likelihood"] != "iid_fixed":
-        blocks.append(("log_sigma", [f"log_sigma_cm_DOG{dog}" for dog in dogs]))
-    if config["likelihood"] == "ar1" and not config["fix_phi"]:
+    blocks.append(("log_sigma", [f"log_sigma_cm_DOG{dog}" for dog in dogs]))
+    if config["likelihood"] == "ar1":
         blocks.append(("phi", [f"phi_DOG{dog}" for dog in dogs]))
-    if config["likelihood"] == "ar1_white":
-        if not config["fix_phi"]:
-            blocks.append(("atanh_phi", [f"atanh_phi_DOG{dog}" for dog in dogs]))
-        blocks.append(
-            ("log_sigma_white", [f"log_sigma_white_cm_DOG{dog}" for dog in dogs])
-        )
 
     layout = {}
     names = []
@@ -671,16 +613,9 @@ def build_model(config):
             f"likelihood must be one of {LIKELIHOOD_MODES}; "
             f"got {config['likelihood']!r}"
         )
-    if config["likelihood"] == "iid_fixed" and config["clock_drift"]:
-        raise ValueError("iid_fixed reproduces the old likelihood, which has no drift")
     robust = config.get("robust")
     if robust not in ROBUST_MODES:
         raise ValueError(f"robust must be one of {ROBUST_MODES}; got {robust!r}")
-    if robust == "huber" and config["likelihood"] not in ("iid", "ar1"):
-        raise ValueError(
-            f"robust 'huber' needs likelihood 'iid' or 'ar1'; "
-            f"got {config['likelihood']!r}"
-        )
     if robust == "huber" and not config["huber_k"] > 0:
         raise ValueError(f"huber_k must be positive; got {config['huber_k']!r}")
     common_windows = config.get("esv_model", "splits") == "common_windows"
@@ -689,11 +624,9 @@ def build_model(config):
             f"esv_model must be 'splits' or 'common_windows'; "
             f"got {config['esv_model']!r}"
         )
-    if common_windows and (
-        config["likelihood"] == "iid_fixed" or config["num_esv_splits"] != 1
-    ):
+    if common_windows and config["num_esv_splits"] != 1:
         raise ValueError(
-            "common_windows needs a sampled-noise likelihood and num_esv_splits = 1"
+            f"common_windows needs num_esv_splits = 1; got {config['num_esv_splits']}"
         )
 
     num_dogs = len(config["dogs"])
@@ -720,12 +653,8 @@ def build_model(config):
     if "drift_rate" in layout:
         center[layout["drift_rate"]] = 0.0
         sd[layout["drift_rate"]] = config["prior_drift_rate_sd"]
-    if "log_sigma" in layout:
-        center[layout["log_sigma"]] = config["prior_log_sigma_center"]
-        sd[layout["log_sigma"]] = config["prior_log_sigma_sd"]
-    if "log_sigma_white" in layout:
-        center[layout["log_sigma_white"]] = config["prior_log_sigma_white_center"]
-        sd[layout["log_sigma_white"]] = config["prior_log_sigma_white_sd"]
+    center[layout["log_sigma"]] = config["prior_log_sigma_center"]
+    sd[layout["log_sigma"]] = config["prior_log_sigma_sd"]
     if not np.all(sd[np.isfinite(sd)] > 0):
         raise ValueError("Prior sds must be positive")
 
@@ -736,10 +665,7 @@ def build_model(config):
         start[layout["esv_offset"]] = config["start_esv_bias"]
     else:
         start[layout["esv_bias"]] = np.repeat(config["start_esv_bias"], num_splits)
-    if "log_sigma" in layout:
-        start[layout["log_sigma"]] = config["prior_log_sigma_center"]
-    if "log_sigma_white" in layout:
-        start[layout["log_sigma_white"]] = config["prior_log_sigma_white_center"]
+    start[layout["log_sigma"]] = config["prior_log_sigma_center"]
 
     geometric_end = layout["time_bias"].stop
     if "drift_rate" in layout:
@@ -756,7 +682,6 @@ def build_model(config):
         "gaussian": np.isfinite(sd),
         "start_theta": start,
         "geometric_end": geometric_end,
-        "fixed_phi": None,
     }
 
 
@@ -782,10 +707,8 @@ def unpack(theta, model):
         "esv_bias": esv_bias_matrix(theta, model),
         "time_bias": theta[layout["time_bias"]],
     }
-    for block in ("drift_rate", "log_sigma", "phi", "log_sigma_white"):
+    for block in ("drift_rate", "log_sigma", "phi"):
         params[block] = theta[layout[block]] if block in layout else np.zeros(num_dogs)
-    if "atanh_phi" in layout:
-        params["phi"] = np.tanh(theta[layout["atanh_phi"]])
     return params
 
 
@@ -841,73 +764,6 @@ def residuals_cm(theta, model, problem):
     return residuals
 
 
-@njit(cache=True, fastmath=True)
-def compute_log_likelihood(
-    trans_coords,
-    CDOG_augments,
-    esv_bias,
-    time_bias,
-    CDOG_reference,
-    gps_pair_indices,
-    pair_time_base,
-    pair_counts,
-    dz_array,
-    angle_array,
-    esv_matrix,
-    sigma_cm=20.0,
-):
-    """iid Gaussian log-likelihood with fixed ``sigma_cm``; returns (value, n_pairs)."""
-    split_esv = esv_bias.shape[1] > 1
-
-    total_sse = 0.0
-    total_n = 0
-
-    inv_sigma2 = 1.0 / (sigma_cm * sigma_cm)
-    log_sigma2 = math.log(sigma_cm * sigma_cm)
-    residual_scale = RANGE_CM_PER_S
-
-    for j in range(CDOG_augments.shape[0]):
-        inv_guess = CDOG_reference + CDOG_augments[j]
-
-        if split_esv:
-            times_guess, _ = calculateTimesRayTracing_split(
-                inv_guess,
-                trans_coords,
-                esv_bias[j],
-                dz_array,
-                angle_array,
-                esv_matrix,
-            )
-        else:
-            times_guess, _ = calculateTimesRayTracing_Bias_Real(
-                inv_guess,
-                trans_coords,
-                esv_bias[j, 0],
-                dz_array,
-                angle_array,
-                esv_matrix,
-            )
-
-        for i in range(pair_counts[j]):
-            gps_i = gps_pair_indices[j, i]
-
-            residual = (
-                pair_time_base[j, i] + time_bias[j] - times_guess[gps_i]
-            ) * residual_scale
-
-            if not math.isnan(residual):
-                total_sse += residual * residual
-                total_n += 1
-
-    if total_n == 0:
-        return -1e30, 0
-
-    return (
-        -0.5 * total_sse * inv_sigma2 - 0.5 * total_n * log_sigma2,
-        total_n,
-    )
-
-
 def whiten_ar1(x, segment_start, pair_dog, sigma_cm, phi):
     """Unit-variance AR(1) innovations of x (n,) or (n, k) and their sds (cm).
 
@@ -955,138 +811,38 @@ def huber_log_likelihood(whitened, innovation_sd, huber_k):
     )
 
 
-@njit(cache=True)
-def kalman_whiten(x, segment_start, pair_dog, sigma_cm, phi, sigma_white_cm):
-    """Kalman-filter whitening of x (n, k) under AR(1) plus white noise.
-
-    Returns the standardized innovations (n, k) and their variances (n,), cm^2.
-    """
-    n, k = x.shape
-    whitened = np.empty((n, k))
-    innovation_var = np.empty(n)
-    state_mean = np.zeros(k)
-    state_var = 0.0
-    for t in range(n):
-        j = pair_dog[t]
-        slow_var = sigma_cm[j] * sigma_cm[j]
-        if segment_start[t]:
-            state_mean[:] = 0.0
-            state_var = slow_var
-        else:
-            state_mean *= phi[j]
-            state_var = phi[j] * phi[j] * state_var + slow_var * (1.0 - phi[j] * phi[j])
-        total_var = state_var + sigma_white_cm[j] * sigma_white_cm[j]
-        gain = state_var / total_var
-        scale = np.sqrt(total_var)
-        for c in range(k):
-            innovation = x[t, c] - state_mean[c]
-            whitened[t, c] = innovation / scale
-            state_mean[c] += gain * innovation
-        state_var -= gain * state_var
-        innovation_var[t] = total_var
-    return whitened, innovation_var
-
-
-def whiten_residuals(x, problem, sigma_cm, phi, sigma_white_cm=None):
-    """Whitened x (n,) or (n, k) and innovation sds (cm); AR(1) if no white noise."""
-    segment_start, pair_dog = problem["segment_start"], problem["pair_dog"]
-    if sigma_white_cm is None:
-        return whiten_ar1(x, segment_start, pair_dog, sigma_cm, phi)
-    columns = np.ascontiguousarray(x.reshape(x.shape[0], -1))
-    whitened, innovation_var = kalman_whiten(
-        columns, segment_start, pair_dog, sigma_cm, phi, sigma_white_cm
-    )
-    return whitened.reshape(x.shape), np.sqrt(innovation_var)
-
-
-def white_noise_sd(theta, model):
-    """White-noise sd (cm) per DOG in mode "ar1_white", otherwise None."""
-    if "log_sigma_white" not in model["layout"]:
-        return None
-    return np.exp(theta[model["layout"]["log_sigma_white"]])
-
-
 def noise_parameters(theta, model):
-    """Residual sd (cm) and phi per DOG used by the likelihood at theta."""
+    """Residual sd (cm) and phi per DOG at theta; phi is zero for "iid"."""
     params = unpack(theta, model)
-    config = model["config"]
-    if config["likelihood"] == "iid_fixed":
-        sigma = np.full(model["num_dogs"], float(config["fixed_sigma_cm"]))
-    else:
-        sigma = np.exp(params["log_sigma"])
-    if config["likelihood"] not in ("ar1", "ar1_white"):
-        phi = np.zeros(model["num_dogs"])
-    elif config["fix_phi"]:
-        phi = model["fixed_phi"]
-    else:
-        phi = params["phi"]
-    return sigma, phi
+    return np.exp(params["log_sigma"]), params["phi"]
 
 
 def log_prior(theta, model):
     """Log prior density up to a constant; -inf when phi is out of bounds."""
     layout = model["layout"]
-    low, high = model["config"]["prior_phi_bounds"]
-    jacobian = 0.0
     if "phi" in layout:
+        low, high = model["config"]["prior_phi_bounds"]
         phi = theta[layout["phi"]]
-    elif "atanh_phi" in layout:
-        phi = np.tanh(theta[layout["atanh_phi"]])
-        # Jacobian of the uniform prior on phi.
-        jacobian = np.sum(np.log1p(-phi * phi))
-    else:
-        phi = None
-    if phi is not None and (np.any(phi <= low) or np.any(phi >= high)):
-        return -np.inf
+        if np.any(phi <= low) or np.any(phi >= high):
+            return -np.inf
     g = model["gaussian"]
     z = (theta[g] - model["prior_center"][g]) / model["prior_sd"][g]
-    return -0.5 * np.dot(z, z) + jacobian
+    return -0.5 * np.dot(z, z)
 
 
 def log_likelihood(theta, model, problem):
-    """Log-likelihood in the configured mode, up to the constant -n/2 log(2 pi)."""
-    if model["config"]["likelihood"] == "iid_fixed":
-        params = unpack(theta, model)
-        trans = (problem["R_stacked"] @ params["lever"]).reshape(-1, 3) + problem["d"]
-        value, _ = compute_log_likelihood(
-            trans,
-            params["CDOG_aug"],
-            params["esv_bias"],
-            params["time_bias"],
-            problem["CDOG_reference"],
-            problem["gps_pair_indices"],
-            problem["pair_time_base_2d"],
-            problem["pair_counts"],
-            problem["dz_array"],
-            problem["angle_array"],
-            problem["esv_matrix"],
-            float(model["config"]["fixed_sigma_cm"]),
-        )
-        return value
+    """AR(1) log-likelihood (Gaussian or Huber), up to the constant -n/2 log(2 pi)."""
     sigma, phi = noise_parameters(theta, model)
-    sigma_white = white_noise_sd(theta, model)
-    if sigma_white is not None:
-        whitened, innovation_sd = whiten_residuals(
-            residuals_cm(theta, model, problem), problem, sigma, phi, sigma_white
-        )
-        return -0.5 * np.dot(whitened, whitened) - np.sum(np.log(innovation_sd))
+    residuals = residuals_cm(theta, model, problem)
     if model["config"].get("robust") == "huber":
         whitened, innovation_sd = whiten_ar1(
-            residuals_cm(theta, model, problem),
-            problem["segment_start"],
-            problem["pair_dog"],
-            sigma,
-            phi,
+            residuals, problem["segment_start"], problem["pair_dog"], sigma, phi
         )
         return huber_log_likelihood(
             whitened, innovation_sd, float(model["config"]["huber_k"])
         )
     return ar1_log_likelihood(
-        residuals_cm(theta, model, problem),
-        problem["segment_start"],
-        problem["pair_dog"],
-        sigma,
-        phi,
+        residuals, problem["segment_start"], problem["pair_dog"], sigma, phi
     )
 
 
@@ -1113,25 +869,6 @@ def residual_noise_estimates(residuals, problem):
         sigma[j] = np.sqrt(np.mean(r * r))
         phi[j] = np.sum(r[later] * r[later - 1]) / np.sum(r[later - 1] ** 2)
     return sigma, phi
-
-
-def ar1_white_noise_estimates(residuals, problem, phi_high):
-    """Per-DOG slow sd (cm), phi and white sd (cm) from lag-0, 1, 2 autocovariances."""
-    num_dogs = len(problem["pair_slices"])
-    sigma, phi, sigma_white = np.empty(num_dogs), np.empty(num_dogs), np.empty(num_dogs)
-    start = problem["segment_start"]
-    for j, sel in enumerate(problem["pair_slices"]):
-        r = residuals[sel]
-        lag1 = np.flatnonzero(~start[sel])
-        lag2 = lag1[(lag1 >= 2) & ~start[sel][np.maximum(lag1 - 1, 0)]]
-        c0 = np.mean(r * r)
-        c1 = np.mean(r[lag1] * r[lag1 - 1])
-        c2 = np.mean(r[lag2] * r[lag2 - 2])
-        phi[j] = np.clip(c2 / c1, 0.0, phi_high - 1e-6) if c1 > 0 else 0.0
-        slow_var = min(c1 / phi[j], 0.99 * c0) if phi[j] > 0 else 0.5 * c0
-        sigma[j] = np.sqrt(slow_var)
-        sigma_white[j] = np.sqrt(max(c0 - slow_var, 0.01 * c0))
-    return sigma, phi, sigma_white
 
 
 def residual_jacobian(theta, model, problem):
@@ -1205,14 +942,13 @@ def residual_jacobian(theta, model, problem):
 
 
 def laplace_approximation(model, problem, max_iterations=8):
-    """Gauss-Newton mode and Gaussian covariance of the posterior, to start chains.
+    """Gauss-Newton mode and Gaussian covariance of the posterior.
 
     With ``robust`` "huber" the mode search is iteratively reweighted (Huber
     weights on the whitened residuals) and the Hessian carries those weights.
     Returns ``(theta, cov, sigma_cm, phi)``.
     """
     config = model["config"]
-    mode = config["likelihood"]
     huber_k = float(config["huber_k"]) if config.get("robust") == "huber" else None
     geo = slice(0, model["geometric_end"])
     precision = 1.0 / model["prior_sd"][geo] ** 2
@@ -1221,20 +957,22 @@ def laplace_approximation(model, problem, max_iterations=8):
     theta = model["start_theta"].copy()
 
     def noise_for_whitening(residuals):
-        """Noise parameters estimated from the residuals."""
-        if mode == "ar1_white":
-            return ar1_white_noise_estimates(residuals, problem, high)
+        """Sigma (cm) and phi per DOG estimated from the residuals."""
         sigma, phi = residual_noise_estimates(residuals, problem)
-        if mode == "iid_fixed":
-            sigma = np.full(model["num_dogs"], float(config["fixed_sigma_cm"]))
-        if mode != "ar1":
+        if config["likelihood"] != "ar1":
             phi = np.zeros(model["num_dogs"])
-        return sigma, np.clip(phi, low + 1e-6, high - 1e-6), None
+        return sigma, np.clip(phi, low + 1e-6, high - 1e-6)
+
+    def whiten(x, noise):
+        """AR(1)-whitened x (n,) or (n, k) for the noise estimates."""
+        whitened, _ = whiten_ar1(
+            x, problem["segment_start"], problem["pair_dog"], *noise
+        )
+        return whitened
 
     def objective(theta_trial, noise):
         """Negative log posterior of the geometric block, up to a constant."""
-        residuals = residuals_cm(theta_trial, model, problem)
-        w, _ = whiten_residuals(residuals, problem, *noise)
+        w = whiten(residuals_cm(theta_trial, model, problem), noise)
         z = theta_trial[geo] - center
         if huber_k is not None:
             return np.sum(huber_rho(w, huber_k)) + 0.5 * np.dot(precision * z, z)
@@ -1245,8 +983,8 @@ def laplace_approximation(model, problem, max_iterations=8):
         residuals = residuals_cm(theta_point, model, problem)
         noise = noise_for_whitening(residuals)
         jacobian = residual_jacobian(theta_point, model, problem)
-        w, _ = whiten_residuals(residuals, problem, *noise)
-        J_w, _ = whiten_residuals(jacobian, problem, *noise)
+        w = whiten(residuals, noise)
+        J_w = whiten(jacobian, noise)
         if huber_k is not None:
             weights = np.minimum(1.0, huber_k / np.maximum(np.abs(w), 1e-300))
             J_w = J_w * np.sqrt(weights)[:, None]
@@ -1276,7 +1014,7 @@ def laplace_approximation(model, problem, max_iterations=8):
         if not accepted or newton_decrement < 1e-3:
             break
 
-    hessian, _, (sigma, phi, sigma_white) = whitened_system(theta)
+    hessian, _, (sigma, phi) = whitened_system(theta)
     n_params = theta.shape[0]
     cov = np.zeros((n_params, n_params))
     # Invert in unit-diagonal form: the raw Hessian can be too ill-conditioned.
@@ -1285,264 +1023,13 @@ def laplace_approximation(model, problem, max_iterations=8):
     cov[geo, geo] *= scale[None, :]
     pair_counts = problem["pair_counts"].astype(float)
     layout = model["layout"]
-    if "log_sigma" in layout:
-        theta[layout["log_sigma"]] = np.log(sigma)
-        n_effective = pair_counts * (1.0 - phi) / (1.0 + phi)
-        cov[layout["log_sigma"], layout["log_sigma"]] = np.diag(1.0 / (2 * n_effective))
+    theta[layout["log_sigma"]] = np.log(sigma)
+    n_effective = pair_counts * (1.0 - phi) / (1.0 + phi)
+    cov[layout["log_sigma"], layout["log_sigma"]] = np.diag(1.0 / (2 * n_effective))
     if "phi" in layout:
         theta[layout["phi"]] = phi
         cov[layout["phi"], layout["phi"]] = np.diag((1.0 - phi**2) / pair_counts)
-    if "atanh_phi" in layout:
-        theta[layout["atanh_phi"]] = np.arctanh(phi)
-        cov[layout["atanh_phi"], layout["atanh_phi"]] = np.diag(
-            1.0 / (pair_counts * (1.0 - phi**2))
-        )
-    if "log_sigma_white" in layout:
-        theta[layout["log_sigma_white"]] = np.log(sigma_white)
-        cov[layout["log_sigma_white"], layout["log_sigma_white"]] = np.diag(
-            1.0 / (2 * pair_counts)
-        )
     return theta, cov, sigma, phi
-
-
-def initial_state(
-    chain_index, model, problem, n_kept_total, n_burn_kept_total, n_windows
-):
-    """Fresh chain state: seeded RNG, Laplace start, overdispersed first draw."""
-    config = model["config"]
-    seed_sequence = np.random.SeedSequence([config["seed"], chain_index])
-    rng = np.random.Generator(np.random.PCG64(seed_sequence))
-
-    laplace_theta, laplace_cov, sigma_hat, phi_hat = laplace_approximation(
-        model, problem
-    )
-    if config["likelihood"] in ("ar1", "ar1_white") and config["fix_phi"]:
-        model["fixed_phi"] = phi_hat
-    print(
-        "Mode estimate: sigma_cm",
-        np.round(sigma_hat, 2).tolist(),
-        "phi",
-        np.round(phi_hat, 4).tolist(),
-        flush=True,
-    )
-
-    # Mode plus an overdispersed Gaussian draw, redrawn outside the prior support.
-    cholesky = np.linalg.cholesky(laplace_cov)
-    d = laplace_theta.shape[0]
-    for _ in range(100):
-        theta = laplace_theta + config[
-            "overdispersion"
-        ] * cholesky @ rng.standard_normal(d)
-        logpost, loglike = log_posterior(theta, model, problem)
-        if np.isfinite(logpost):
-            break
-    else:
-        raise RuntimeError("No start point with a finite posterior in 100 draws")
-
-    commit, dirty = git_revision()
-    metadata = {
-        "chain_index": int(chain_index),
-        "seed": [int(config["seed"]), int(chain_index)],
-        "rng": "numpy PCG64 from SeedSequence(seed)",
-        "likelihood": config["likelihood"],
-        "clock_drift": config["clock_drift"],
-        "git_commit": commit,
-        "git_dirty": dirty,
-        "python": sys.version.split()[0],
-        "numpy": np.__version__,
-        "numba": numba.__version__,
-        "param_names": model["names"],
-        "laplace_sigma_cm": sigma_hat.tolist(),
-        "laplace_phi": phi_hat.tolist(),
-        "dropped_pairs": problem["dropped_pairs"],
-        "input_files": problem["input_files"],
-        "time_bias_convention": "dt = offset - time_bias; outputs report dt",
-        "runs": [],
-    }
-    return {
-        "iteration": 0,
-        "theta": theta,
-        "logpost": logpost,
-        "loglike": loglike,
-        "log_lambda": 0.0,
-        "proposal_cov": laplace_cov.copy(),
-        "window_index": 0,
-        "window_n": 0,
-        "window_mean": np.zeros(d),
-        "window_m2": np.zeros((d, d)),
-        "window_accepted": 0,
-        "window_acceptance": np.full(n_windows, np.nan),
-        "n_accepted_sampling": 0,
-        "rng": rng,
-        "theta_samples": np.full((n_kept_total, d), np.nan),
-        "loglike_samples": np.full(n_kept_total, np.nan),
-        "logpost_samples": np.full(n_kept_total, np.nan),
-        "burnin_theta": np.full((n_burn_kept_total, d), np.nan),
-        "burnin_logpost": np.full(n_burn_kept_total, np.nan),
-        "n_kept": 0,
-        "n_burn_kept": 0,
-        "start_theta": theta.copy(),
-        "laplace_theta": laplace_theta,
-        "laplace_cov": laplace_cov,
-        "metadata": metadata,
-    }
-
-
-def adaptation_window_ends(n_burn, first_window):
-    """End iterations of doubling adaptation windows covering ``n_burn``."""
-    ends = []
-    start = 0
-    size = first_window
-    while start < n_burn:
-        end = start + size
-        if n_burn - end < 2 * size:
-            end = n_burn
-        ends.append(end)
-        start = end
-        size *= 2
-    return ends
-
-
-def run_chain(chain_index, model, problem, out_path, stop_at=None):
-    """Run or resume one adaptive Metropolis chain, checkpointing to ``out_path``.
-
-    During burn-in the proposal covariance adapts on doubling windows (Haario et
-    al. 2001) and its scale by Robbins-Monro; both are frozen afterwards.
-    ``stop_at`` ends the call early at that iteration. Returns the chain state.
-    """
-    config = model["config"]
-    n_burn = config["n_burn"]
-    n_total = n_burn + config["n_samples"]
-    thin = config["thin"]
-    target = config["target_acceptance"]
-    n_scale_only = int(round(config["scale_only_fraction"] * n_burn))
-    if not 0 < n_scale_only < n_burn:
-        raise ValueError(
-            f"scale_only_fraction * n_burn must leave both phases non-empty; got "
-            f"{n_scale_only} of {n_burn}"
-        )
-    # Covariance windows, then the scale-only phase ending at n_burn.
-    window_ends = adaptation_window_ends(
-        n_burn - n_scale_only, config["first_adapt_window"]
-    ) + [n_burn]
-    n_kept_total = -(-config["n_samples"] // thin)
-    n_burn_kept_total = -(-n_burn // thin)
-    out_path = Path(out_path)
-
-    if out_path.exists():
-        check_same_inputs(out_path, problem)
-        state = load_state(out_path, model, n_kept_total, n_burn_kept_total)
-        print(
-            f"[chain {chain_index}] resuming at iteration {state['iteration']}",
-            flush=True,
-        )
-    else:
-        state = initial_state(
-            chain_index,
-            model,
-            problem,
-            n_kept_total,
-            n_burn_kept_total,
-            len(window_ends),
-        )
-    state["n_burn"] = n_burn
-    state["n_total"] = n_total
-    if state["iteration"] >= n_total:
-        print(f"[chain {chain_index}] already complete: {out_path}", flush=True)
-        return state
-    state["metadata"]["runs"].append(_run_record(state["iteration"]))
-
-    rng = state["rng"]
-    theta = state["theta"]
-    logpost = state["logpost"]
-    loglike = state["loglike"]
-    d = theta.shape[0]
-    base_scale = 2.38 / np.sqrt(d)
-    cholesky = np.linalg.cholesky(state["proposal_cov"])
-    regularizer = 1e-3 * np.diag(np.diag(state["laplace_cov"]))
-    last_stop = n_total if stop_at is None else min(stop_at, n_total)
-    accepted_since_log = 0
-    clock = time.time()
-
-    for it in range(state["iteration"], last_stop):
-        z = rng.standard_normal(d)
-        log_u = np.log(rng.random())
-        proposal = theta + np.exp(state["log_lambda"]) * base_scale * (cholesky @ z)
-        logpost_proposal, loglike_proposal = log_posterior(proposal, model, problem)
-        log_alpha = logpost_proposal - logpost
-        accepted = log_u < log_alpha
-        if accepted:
-            theta, logpost, loglike = proposal, logpost_proposal, loglike_proposal
-            accepted_since_log += 1
-
-        if it < n_burn:
-            window = state["window_index"]
-            previous_end = window_ends[window - 1] if window > 0 else 0
-            state["log_lambda"] += (it - previous_end + 1) ** -0.6 * (
-                np.exp(min(0.0, log_alpha)) - target
-            )
-            state["window_accepted"] += int(accepted)
-            state["window_n"] += 1
-            covariance_window = window < len(window_ends) - 1
-            if covariance_window:
-                delta = theta - state["window_mean"]
-                state["window_mean"] = state["window_mean"] + delta / state["window_n"]
-                state["window_m2"] = state["window_m2"] + np.outer(
-                    delta, theta - state["window_mean"]
-                )
-            if it % thin == 0:
-                state["burnin_theta"][state["n_burn_kept"]] = theta
-                state["burnin_logpost"][state["n_burn_kept"]] = logpost
-                state["n_burn_kept"] += 1
-            if it + 1 == window_ends[window]:
-                n = state["window_n"]
-                if covariance_window:
-                    sample_cov = state["window_m2"] / (n - 1)
-                    state["proposal_cov"] = (n * sample_cov + 5.0 * regularizer) / (
-                        n + 5.0
-                    )
-                    cholesky = np.linalg.cholesky(state["proposal_cov"])
-                state["window_acceptance"][window] = state["window_accepted"] / n
-                print(
-                    f"[chain {chain_index}] adaptation window {window} "
-                    f"({'covariance' if covariance_window else 'scale only'}) "
-                    f"ends at {it + 1}: acceptance {state['window_accepted'] / n:.3f}, "
-                    f"lambda {np.exp(state['log_lambda']):.3f}",
-                    flush=True,
-                )
-                state["window_index"] += 1
-                state["window_n"] = 0
-                state["window_mean"] = np.zeros(d)
-                state["window_m2"] = np.zeros((d, d))
-                state["window_accepted"] = 0
-        else:
-            state["n_accepted_sampling"] += int(accepted)
-            if (it - n_burn) % thin == 0:
-                k = state["n_kept"]
-                state["theta_samples"][k] = theta
-                state["loglike_samples"][k] = loglike
-                state["logpost_samples"][k] = logpost
-                state["n_kept"] += 1
-
-        done = it + 1
-        if done % config["log_every"] == 0:
-            elapsed = time.time() - clock
-            sigma, _ = noise_parameters(theta, model)
-            print(
-                f"[chain {chain_index}] {done}/{n_total} "
-                f"{'burn-in' if done <= n_burn else 'sampling'} "
-                f"acceptance {accepted_since_log / config['log_every']:.3f} "
-                f"logpost {logpost:.1f} sigma_cm {np.round(sigma, 2).tolist()} "
-                f"({1000 * elapsed / config['log_every']:.1f} s per 1000)",
-                flush=True,
-            )
-            accepted_since_log = 0
-            clock = time.time()
-        if done % config["checkpoint_every"] == 0 or done == last_stop:
-            state.update(iteration=done, theta=theta, logpost=logpost, loglike=loglike)
-            save_chain(out_path, state, model, problem)
-
-    return state
 
 
 def git_revision():
@@ -1565,19 +1052,6 @@ def git_revision():
         return commit, bool(status)
     except (OSError, subprocess.CalledProcessError):
         return "unknown", None
-
-
-def _run_record(start_iteration):
-    """Host, time and Slurm job of one (re)start of a chain."""
-    return {
-        "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "start_iteration": int(start_iteration),
-        "host": platform.node(),
-        "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
-        "slurm_array_job_id": os.environ.get("SLURM_ARRAY_JOB_ID"),
-        "slurm_array_task_id": os.environ.get("SLURM_ARRAY_TASK_ID"),
-        "numba_num_threads": numba.config.NUMBA_NUM_THREADS,
-    }
 
 
 def derived_outputs(theta_samples, model, problem):
@@ -1606,68 +1080,7 @@ def derived_outputs(theta_samples, model, problem):
         out["esv_common"] = theta_samples[:, layout["esv_common"]] @ (
             common_series_matrix(model["num_splits"]).T
         )
-    if "log_sigma_white" in layout:
-        out["sigma_white_cm"] = np.exp(theta_samples[:, layout["log_sigma_white"]])
     return out
-
-
-def save_chain(path, state, model, problem):
-    """Write the chain and its sampler state atomically (a kill cannot corrupt it)."""
-    n_kept = state["n_kept"]
-    n_burn_kept = state["n_burn_kept"]
-    theta_samples = state["theta_samples"][:n_kept]
-    arrays = {
-        # Thinned samples; load_chain rebuilds the derived_outputs arrays.
-        "loglike": state["loglike_samples"][:n_kept],
-        "logpost": state["logpost_samples"][:n_kept],
-        "theta_samples": theta_samples,
-        "param_names": np.array(model["names"]),
-        "burnin_theta": state["burnin_theta"][:n_burn_kept],
-        "burnin_logpost": state["burnin_logpost"][:n_burn_kept],
-        "window_acceptance": state["window_acceptance"],
-        "acceptance_rate_sampling": np.array(
-            state["n_accepted_sampling"] / max(1, state["iteration"] - state["n_burn"])
-            if state["iteration"] > state["n_burn"]
-            else np.nan
-        ),
-        "n_done": np.array(state["iteration"]),
-        "n_total": np.array(state["n_total"]),
-        # Provenance.
-        "config_json": np.array(json.dumps(model["config"], sort_keys=True)),
-        "metadata_json": np.array(json.dumps(state["metadata"], sort_keys=True)),
-        "start_theta": state["start_theta"],
-        "laplace_theta": state["laplace_theta"],
-        "laplace_cov": state["laplace_cov"],
-        "fixed_phi": (
-            np.array(model["fixed_phi"])
-            if model["fixed_phi"] is not None
-            else np.array([])
-        ),
-        "prior_center": model["prior_center"],
-        "prior_sd": model["prior_sd"],
-        "CDOG_reference": problem["CDOG_reference"],
-        "offsets_s": problem["offsets"],
-        "t_mid_s": problem["t_mid"],
-        "pair_counts": problem["pair_counts"],
-        # Sampler state for resuming.
-        "state_theta": state["theta"],
-        "state_logpost": np.array(state["logpost"]),
-        "state_loglike": np.array(state["loglike"]),
-        "state_log_lambda": np.array(state["log_lambda"]),
-        "state_proposal_cov": state["proposal_cov"],
-        "state_window_index": np.array(state["window_index"]),
-        "state_window_n": np.array(state["window_n"]),
-        "state_window_mean": state["window_mean"],
-        "state_window_m2": state["window_m2"],
-        "state_window_accepted": np.array(state["window_accepted"]),
-        "state_n_accepted_sampling": np.array(state["n_accepted_sampling"]),
-        "state_rng": np.array(json.dumps(state["rng"].bit_generator.state)),
-    }
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.stem + ".partial.npz")
-    np.savez(temporary, **arrays)
-    os.replace(temporary, path)
 
 
 def load_chain(path):
@@ -1676,84 +1089,9 @@ def load_chain(path):
         chain = {key: saved[key] for key in saved.files}
     if "lever" not in chain:
         model = build_model(json.loads(str(chain["config_json"])))
-        if chain["fixed_phi"].size:
-            model["fixed_phi"] = chain["fixed_phi"]
         problem = {"offsets": chain["offsets_s"]}
         chain.update(derived_outputs(chain["theta_samples"], model, problem))
     return chain
-
-
-def load_state(path, model, n_kept_total, n_burn_kept_total):
-    """Restore a checkpoint written by save_chain for the same configuration."""
-    with np.load(path) as saved:
-        saved_config = json.loads(str(saved["config_json"]))
-        if saved_config != json.loads(json.dumps(model["config"], sort_keys=True)):
-            raise ValueError(
-                f"{path} was written with a different configuration; use another "
-                "run_name or remove the file to start over"
-            )
-        rng = np.random.Generator(np.random.PCG64())
-        rng.bit_generator.state = json.loads(str(saved["state_rng"]))
-        d = saved["state_theta"].shape[0]
-        theta_samples = np.full((n_kept_total, d), np.nan)
-        loglike_samples = np.full(n_kept_total, np.nan)
-        logpost_samples = np.full(n_kept_total, np.nan)
-        burnin_theta = np.full((n_burn_kept_total, d), np.nan)
-        burnin_logpost = np.full(n_burn_kept_total, np.nan)
-        n_kept = saved["theta_samples"].shape[0]
-        n_burn_kept = saved["burnin_theta"].shape[0]
-        theta_samples[:n_kept] = saved["theta_samples"]
-        loglike_samples[:n_kept] = saved["loglike"]
-        logpost_samples[:n_kept] = saved["logpost"]
-        burnin_theta[:n_burn_kept] = saved["burnin_theta"]
-        burnin_logpost[:n_burn_kept] = saved["burnin_logpost"]
-        if saved["fixed_phi"].size:
-            model["fixed_phi"] = saved["fixed_phi"]
-        return {
-            "iteration": int(saved["n_done"]),
-            "theta": saved["state_theta"],
-            "logpost": float(saved["state_logpost"]),
-            "loglike": float(saved["state_loglike"]),
-            "log_lambda": float(saved["state_log_lambda"]),
-            "proposal_cov": saved["state_proposal_cov"],
-            "window_index": int(saved["state_window_index"]),
-            "window_n": int(saved["state_window_n"]),
-            "window_mean": saved["state_window_mean"],
-            "window_m2": saved["state_window_m2"],
-            "window_accepted": int(saved["state_window_accepted"]),
-            "window_acceptance": saved["window_acceptance"],
-            "n_accepted_sampling": int(saved["state_n_accepted_sampling"]),
-            "rng": rng,
-            "theta_samples": theta_samples,
-            "loglike_samples": loglike_samples,
-            "logpost_samples": logpost_samples,
-            "burnin_theta": burnin_theta,
-            "burnin_logpost": burnin_logpost,
-            "n_kept": n_kept,
-            "n_burn_kept": n_burn_kept,
-            "start_theta": saved["start_theta"],
-            "laplace_theta": saved["laplace_theta"],
-            "laplace_cov": saved["laplace_cov"],
-            "metadata": json.loads(str(saved["metadata_json"])),
-        }
-
-
-def check_same_inputs(path, problem):
-    """Raise if the chain at ``path`` was written from input files with other hashes."""
-    with np.load(path) as saved:
-        saved_files = json.loads(str(saved["metadata_json"])).get("input_files", {})
-    current = problem.get("input_files") or {}
-    changed = sorted(
-        name
-        for name in current
-        if name in saved_files
-        and saved_files[name]["sha256"] != current[name]["sha256"]
-    )
-    if changed:
-        raise ValueError(
-            f"{path} was written from different input files ({', '.join(changed)}); "
-            "move the old chains aside or use another run_name"
-        )
 
 
 def select_epochs(config, GPS_data, GPS_Coordinates):
@@ -1808,40 +1146,12 @@ def chain_output_path(config, chain_index):
     )
 
 
-def run_bermuda_chain(chain_index, config):
-    """Run (or resume) chain `chain_index` of the configured Bermuda run."""
-    model, problem = setup_bermuda(config)
-    return run_chain(
-        chain_index, model, problem, chain_output_path(config, chain_index)
-    )
-
-
 def warm_up_numba(config):
     """Compile and cache the Numba kernels once, before parallel chains start."""
-    config = {**config, "esv_model": "splits"}
-    model, problem = setup_bermuda({**config, "likelihood": "ar1", "clock_drift": True})
-    log_posterior(model["start_theta"], model, problem)
-    white = build_model({**config, **AR1_WHITE})
-    log_posterior(white["start_theta"], white, problem)
-    sigma = np.ones(white["num_dogs"])
-    whiten_residuals(
-        np.ones((problem["pair_dog"].shape[0], 2)), problem, sigma, 0.5 * sigma, sigma
-    )
-    fixed = build_model({**config, "likelihood": "iid_fixed", "clock_drift": False})
-    log_posterior(fixed["start_theta"], fixed, problem)
-    common, common_problem = setup_bermuda(
-        {**config, "likelihood": "ar1", **COMMON_WINDOWS}
-    )
-    log_posterior(common["start_theta"], common, common_problem)
-    print(
-        "Numba kernels compiled; NUMBA_NUM_THREADS =",
-        numba.config.NUMBA_NUM_THREADS,
-        flush=True,
-    )
-
-
-if __name__ == "__main__":
-    # One chain per process: MCMC_RUN picks the variant, the array index the chain.
-    run_name = os.environ.get("MCMC_RUN", "ar1")
-    chain_index = int(os.environ.get("SLURM_ARRAY_TASK_ID", "0"))
-    run_bermuda_chain(chain_index, run_config(run_name))
+    for esv_model in ({"esv_model": "splits"}, COMMON_WINDOWS):
+        model, problem = setup_bermuda(
+            {**config, "likelihood": "ar1", "clock_drift": True, **esv_model}
+        )
+        log_posterior(model["start_theta"], model, problem)
+        residual_jacobian(model["start_theta"], model, problem)
+    print("Numba kernels compiled", flush=True)

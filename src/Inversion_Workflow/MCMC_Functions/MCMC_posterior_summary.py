@@ -158,14 +158,6 @@ def posterior_summary(theta, logpost, model, offsets, CDOG_reference):
         if "log_sigma" in layout:
             sigma = np.exp(theta[:, layout["log_sigma"].start + j])
             rows.append(percentile_row(f"DOG{dog}_c_sigma", "cm", sigma, sigma[best]))
-        if "atanh_phi" in layout:
-            phi = np.tanh(theta[:, layout["atanh_phi"].start + j])
-            rows.append(percentile_row(f"DOG{dog}_phi", "", phi, phi[best]))
-        if "log_sigma_white" in layout:
-            white = np.exp(theta[:, layout["log_sigma_white"].start + j])
-            rows.append(
-                percentile_row(f"DOG{dog}_c_sigma_white", "cm", white, white[best])
-            )
         aug = (
             theta[
                 :,
@@ -215,13 +207,11 @@ def table1_markdown(rows, model, run_name):
 
     has_drift = "drift_rate" in model["layout"]
     has_sigma = "log_sigma" in model["layout"]
-    has_phi = "phi" in model["layout"] or "atanh_phi" in model["layout"]
-    has_white = "log_sigma_white" in model["layout"]
+    has_phi = "phi" in model["layout"]
     header = ["DOG", "xR (m)", "lat, lon (deg), height (m)", "δt (s)", "δ̄c (m/s)"]
     header += ["drift (ns/s)"] if has_drift else []
-    header += ["cσε (cm)" if not has_white else "cσ AR(1) (cm)"] if has_sigma else []
+    header += ["cσε (cm)"] if has_sigma else []
     header += ["φ"] if has_phi else []
-    header += ["cσ white (cm)"] if has_white else []
     lines = [
         f"Posterior mean ± sd, run `{run_name}`.",
         "",
@@ -248,8 +238,6 @@ def table1_markdown(rows, model, run_name):
             cells.append(fmt(f"DOG{dog}_c_sigma", 2))
         if has_phi:
             cells.append(fmt(f"DOG{dog}_phi", 3))
-        if has_white:
-            cells.append(fmt(f"DOG{dog}_c_sigma_white", 2))
         lines.append("| " + " | ".join(cells) + " |")
     lever = ", ".join(fmt(f"lever_{a}", 3) for a in "xyz")
     lines.append("| Joint p (m) | " + f"[{lever}]" + " |" * (len(header) - 1))
@@ -340,8 +328,6 @@ def linearized_comparison(theta, logpost, model, problem, offsets, CDOG_referenc
     n_geo = model["geometric_end"]
     jacobian = ms.residual_jacobian(theta_map, model, problem)
     sigma, phi = ms.noise_parameters(theta_map, model)
-    sigma_white = ms.white_noise_sd(theta_map, model)
-    marginal_sd = sigma if sigma_white is None else np.sqrt(sigma**2 + sigma_white**2)
 
     # An ESV split with no fixed pairs (DOG 4 has gaps) has a zero Jacobian
     # column: the data say nothing about it, so the prior-free formal covariance
@@ -353,7 +339,7 @@ def linearized_comparison(theta, logpost, model, problem, offsets, CDOG_referenc
         jacobian,
         problem["segment_start"],
         problem["pair_dog"],
-        marginal_sd,
+        sigma,
         np.zeros_like(phi),
     )
     normal_matrix = J_iid.T @ J_iid
@@ -367,7 +353,9 @@ def linearized_comparison(theta, logpost, model, problem, offsets, CDOG_referenc
             model["names"][k] for k in np.flatnonzero(~constrained)
         ],
     }
-    J_model, _ = ms.whiten_residuals(jacobian, problem, sigma, phi, sigma_white)
+    J_model, _ = ms.whiten_ar1(
+        jacobian, problem["segment_start"], problem["pair_dog"], sigma, phi
+    )
     formal = {
         "iid": np.linalg.inv(normal_matrix),
         "model": np.linalg.inv(J_model.T @ J_model),
@@ -501,8 +489,6 @@ def summarize_run(run_name, linearized=True):
     chains = load_run(run_name)
     config = json.loads(str(chains[0]["config_json"]))
     model = ms.build_model(config)
-    if chains[0]["fixed_phi"].size:
-        model["fixed_phi"] = chains[0]["fixed_phi"]
     theta = np.concatenate([chain["theta_samples"] for chain in chains])
     logpost = np.concatenate([chain["logpost"] for chain in chains])
     offsets = chains[0]["offsets_s"]
@@ -579,10 +565,10 @@ def summarize_run(run_name, linearized=True):
 
 if __name__ == "__main__":
     RUN_NAMES = [
+        "ar1_common30",
+        "ar1_common30_drift",
         "ar1",
-        "ar1_common15",
-        "ar1_white",
-        "ar1_white_common30",
+        "ar1_splits1",
         "iid",
     ]
 

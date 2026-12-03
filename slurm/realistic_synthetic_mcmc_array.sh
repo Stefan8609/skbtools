@@ -12,7 +12,7 @@
 # error-budget group. Seed s is the same ocean on every track and variant, so
 # results pair by seed. Chains (NUTS, MCMC_Numpyro.py) go to
 # Bermuda_Data/Output/MCMC_Synthetic/
-# mcmc_<run>_<preset>_<track>[_only_<group>][_hycom]_nuts/.
+# mcmc_<run>_<preset>_<track>[_only_<group>][_hycom]/.
 # A task whose chain file exists does nothing, so resubmitting reruns only the
 # missing chains.
 #

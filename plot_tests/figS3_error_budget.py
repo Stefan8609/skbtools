@@ -1,7 +1,7 @@
 """Error budget of the realistic synthetic surveys: each error source alone.
 
 Question: which error sources make the range residual, and which the position error?
-Message: the residual is almost all the time-varying ESV correction δc(t); the
+Message: the residual is almost all the time-varying ESV bias δc(t); the
 sources that move the DOG horizontally, a steady current and a lateral sound-speed
 gradient, leave almost no residual, so a small residual does not mean an accurate
 position. The final model cuts the horizontal error of δc(t) and of the gradient by

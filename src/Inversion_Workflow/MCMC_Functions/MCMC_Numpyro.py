@@ -1,15 +1,13 @@
 """NUTS sampler (NumPyro) for the joint Bermuda model of MCMC_sampler.py.
 
-The configuration, fixed pairs, parameter layout, priors and chain-file keys are
-those of MCMC_sampler.py, so MCMC_diagnostics.py and MCMC_posterior_summary.py read
-the chains unchanged. The travel-time model is rewritten in JAX so that NumPyro
-can differentiate it. Likelihoods "iid" and "ar1" are supported, with ESV splits
-or common windows, clock drift and Huber innovations.
+MCMC_sampler.py supplies the configuration, fixed pairs, parameter layout and
+priors. The travel-time model and likelihood are repeated here in JAX so that
+NumPyro can differentiate them.
 
 Each chain starts from a draw of the Laplace approximation (the Gauss-Newton mode
 and the inverse Hessian of the log posterior there), whose covariance is the fixed
 mass matrix; NumPyro adapts the step size during warm-up. Chains are
-written to ``Output/MCMC_Chains/<variant>_nuts/chain_<NN>.npz``.
+written to ``Output/MCMC_Chains/<run_name>/chain_<NN>.npz``, one process per chain.
 """
 
 import json
@@ -32,17 +30,6 @@ from Inversion_Workflow.MCMC_Functions import MCMC_sampler as ms
 
 # ECEF metres and GPS seconds need float64; JAX defaults to float32.
 numpyro.enable_x64()
-
-# Run lengths per chain, replacing the Metropolis values of each variant:
-# n_burn is the NUTS warm-up, and every draw is kept.
-NUTS_RUN = {"n_burn": 500, "n_samples": 1000, "thin": 1}
-
-
-def nuts_config(variant, overrides=None):
-    """Configuration of ``variant`` (MCMC_sampler.RUN_VARIANTS) for a NUTS run."""
-    return ms.run_config(
-        variant, {**NUTS_RUN, "run_name": f"{variant}_nuts", **(overrides or {})}
-    )
 
 
 def geodetic_height(coords):
@@ -216,11 +203,6 @@ def run_chain(chain_index, model, problem, out_path):
     """
     config = model["config"]
     layout = model["layout"]
-    if config["likelihood"] not in ("iid", "ar1") or config["fix_phi"]:
-        raise ValueError(
-            "MCMC_Numpyro supports likelihood 'iid' or 'ar1' with phi sampled; got "
-            f"{config['likelihood']!r}, fix_phi {config['fix_phi']}"
-        )
     out_path = Path(out_path)
     if out_path.exists():
         print(f"[chain {chain_index}] already complete: {out_path}", flush=True)
@@ -292,8 +274,6 @@ def run_chain(chain_index, model, problem, out_path):
         "num_steps": np.asarray(extra["num_steps"]),
         "n_diverging": np.array(n_diverging),
         "step_size": np.asarray(extra["adapt_state.step_size"][-1]),
-        # Kept for MCMC_diagnostics: NUTS has no Metropolis adaptation windows.
-        "window_acceptance": np.array([]),
         "n_done": np.array(config["n_samples"]),
         "n_total": np.array(config["n_samples"]),
         "config_json": np.array(json.dumps(config, sort_keys=True)),
@@ -302,7 +282,6 @@ def run_chain(chain_index, model, problem, out_path):
         "laplace_theta": mode,
         # Unconstrained coordinates: phi is a logit on its prior interval.
         "inverse_mass_matrix": cov,
-        "fixed_phi": np.array([]),
         "prior_center": model["prior_center"],
         "prior_sd": model["prior_sd"],
         "CDOG_reference": problem["CDOG_reference"],
@@ -317,7 +296,7 @@ def run_chain(chain_index, model, problem, out_path):
 
 if __name__ == "__main__":
     # One chain per process: MCMC_RUN picks the variant, the array index the chain.
-    config = nuts_config(os.environ.get("MCMC_RUN", "ar1_common30"))
+    config = ms.run_config(os.environ.get("MCMC_RUN", "ar1_common30"))
     chain_index = int(os.environ.get("SLURM_ARRAY_TASK_ID", "0"))
     model, problem = ms.setup_bermuda(config)
     run_chain(chain_index, model, problem, ms.chain_output_path(config, chain_index))

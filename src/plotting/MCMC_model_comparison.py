@@ -139,24 +139,19 @@ def model_summary_plot(runs, save=True):
 
 if __name__ == "__main__":
     # Run folder -> label, in plotting order. Missing runs must be removed first.
-    # Overlaid histograms for a few runs; the summary plot for the full grid of
-    # noise models (iid, AR(1), AR(1) + white noise) and ESV splits per DOG.
+    # Overlaid histograms for a few runs; the summary plot for the noise models and
+    # dc models.
     HISTOGRAM_RUNS = {
         "iid": "iid",
         "ar1": "AR(1)",
-        "ar1_white": "AR(1) + white",
+        "ar1_common30": "AR(1), common 30-min dc",
     }
     SUMMARY_RUNS = {
         "iid": "iid, 4 splits",
         "ar1_splits1": "AR(1), 1 split",
         "ar1": "AR(1), 4 splits",
-        "ar1_splits8": "AR(1), 8 splits",
-        "ar1_splits16": "AR(1), 16 splits",
-        "ar1_drift": "AR(1) + drift, 4 splits",
-        "ar1_white_splits1": "AR(1) + white, 1 split",
-        "ar1_white": "AR(1) + white, 4 splits",
-        "ar1_white_splits8": "AR(1) + white, 8 splits",
-        "ar1_white_splits16": "AR(1) + white, 16 splits",
+        "ar1_common30": "AR(1), common 30-min dc",
+        "ar1_common30_drift": "AR(1), common 30-min dc + drift",
     }
 
     noise_model_comparison(HISTOGRAM_RUNS)

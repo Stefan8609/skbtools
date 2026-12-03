@@ -55,18 +55,10 @@ def test_common_window_log_likelihood_matches_the_sampler(robust):
         )
 
 
-def test_run_chain_rejects_the_white_noise_likelihood(tmp_path):
-    config, problem = synthetic_problem()
-    model = ms.build_model({**config, **ms.AR1_WHITE})
-
-    with pytest.raises(ValueError, match="likelihood 'iid' or 'ar1'"):
-        mn.run_chain(0, model, problem, tmp_path / "chain.npz")
-
-
 @pytest.mark.slow
 def test_nuts_chain_is_reproducible_and_read_by_load_chain(tmp_path):
     config, problem = synthetic_problem()
-    model = ms.build_model({**config, "n_burn": 100, "n_samples": 50, "thin": 1})
+    model = ms.build_model(config)
 
     first = mn.run_chain(0, model, problem, tmp_path / "a.npz")
     second = mn.run_chain(0, model, problem, tmp_path / "b.npz")
@@ -76,6 +68,10 @@ def test_nuts_chain_is_reproducible_and_read_by_load_chain(tmp_path):
     np.testing.assert_array_equal(first["theta_samples"], second["theta_samples"])
     np.testing.assert_array_equal(first["theta_samples"], kept["theta_samples"])
     assert chain["theta_samples"].shape == (50, len(model["names"]))
+    for key, value in ms.derived_outputs(
+        first["theta_samples"], model, problem
+    ).items():
+        np.testing.assert_array_equal(chain[key], value, err_msg=key)
     _, gauss_newton_cov, _, _ = ms.laplace_approximation(model, problem)
     geometric = slice(0, model["geometric_end"])
     np.testing.assert_allclose(

@@ -16,8 +16,8 @@ correct profile otherwise.
 Laplace approximation of each survey (seconds per survey): per seed and DOG, the
 posterior mean error, sd, interval coverage, dc error and noise. Chains check it on
 the first ``N_SURVEYS`` seeds: ``run_synthetic_chain`` writes
-``OUTPUT_DIR/<run>_nuts/seed<seed>_chain<chain>.npz`` and ``summarize`` pools them
-into ``<run>.csv`` with the same columns.
+``OUTPUT_DIR/<run>/seed<seed>_chain<chain>.npz`` and ``summarize`` pools them into
+``<run>.csv`` with the same columns.
 """
 
 import csv
@@ -27,7 +27,7 @@ from multiprocessing import Pool
 import numpy as np
 
 from bermuda_data import gps_output_path
-from Inversion_Workflow.MCMC_Functions.MCMC_Numpyro import nuts_config, run_chain
+from Inversion_Workflow.MCMC_Functions.MCMC_Numpyro import run_chain
 from Inversion_Workflow.MCMC_Functions.MCMC_sampler import (
     build_model,
     build_problem,
@@ -131,7 +131,7 @@ def synthetic_problem(seed):
     if "prior_lever_center_m" in RUN_VARIANTS[RUN_VARIANT]:
         true_lever = truths[0]["lever"].tolist()
         lever_center = {"prior_lever_center_m": true_lever, "start_lever": true_lever}
-    config = nuts_config(
+    config = run_config(
         RUN_VARIANT,
         {
             **lever_center,
@@ -188,7 +188,7 @@ def synthetic_problem(seed):
 
 def seed_paths(seed):
     """Truth file and chain files of one seed."""
-    folder = OUTPUT_DIR / f"{run_name()}_nuts"
+    folder = OUTPUT_DIR / run_name()
     return folder / f"seed{seed:04d}_truth.npz", [
         folder / f"seed{seed:04d}_chain{c:02d}.npz" for c in range(N_CHAINS)
     ]

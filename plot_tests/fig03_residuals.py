@@ -1,9 +1,7 @@
 """Travel-time residuals, one row per DOG.
 
-Question: how large are the residuals, are they random in time, and do the DOGs
-share them?
-Message: near-normal but not white: they wander over tens of minutes, largely in
-common between DOGs.
+Question: how large are the residuals, and are they random in time?
+Message: near-normal but not white: they wander over tens of minutes.
 
 Layout as Plot_Modular.time_series_plot (histogram and density-coloured time series
 on one shared axis). Input: the best sample of the final MCMC run.
@@ -17,8 +15,6 @@ import _style as st
 
 NAME = "fig03_residuals"
 SOUND_SPEED_MPS = 1515.0  # c in c·sigma_epsilon, as in Table 1
-MEDIAN_WINDOW_S = 300.0  # running median that shows the slow part
-MEDIAN_MIN_COUNT = 30
 N_BINS = 60
 MS_PER_CM = 10.0 / SOUND_SPEED_MPS
 # Radii within which neighbours are counted for the density colour.
@@ -36,9 +32,6 @@ def main():
         dog: (residuals[dog]["gps_time_s"], residuals[dog]["residual_cm"] * MS_PER_CM)
         for dog in st.DOGS
     }
-    start_s = min(t_s[0] for t_s, _ in series.values())
-    stop_s = max(t_s[-1] for t_s, _ in series.values())
-    window_edges_s = np.arange(start_s, stop_s + MEDIAN_WINDOW_S, MEDIAN_WINDOW_S)
     largest_ms = max(np.abs(residual_ms).max() for _, residual_ms in series.values())
     limit_ms = np.ceil(1.03 * largest_ms / 0.05) * 0.05
     bin_edges_ms = np.linspace(-limit_ms, limit_ms, N_BINS + 1)
@@ -52,7 +45,6 @@ def main():
         sharey=True,
         gridspec_kw={"width_ratios": [1.0, 5.0], "wspace": 0.03},
     )
-    medians = {}
     for (ax_hist, ax_time), dog in zip(axes, st.DOGS, strict=True):
         t_s, residual_ms = series[dog]
         mean_ms, sd_ms = norm.fit(residual_ms)
@@ -77,20 +69,8 @@ def main():
             DENSITY_RADIUS_H,
             DENSITY_RADIUS_MS,
             s=1.0,
-            label="Residuals $\\epsilon$",
         )
         scatters.append(points)
-        centres_s, median, _ = fc.binned_percentiles(
-            t_s,
-            residual_ms,
-            window_edges_s,
-            percentiles=(50.0,),
-            min_count=MEDIAN_MIN_COUNT,
-        )
-        medians[dog] = median[:, 0]
-        (median_line,) = ax_time.plot(
-            st.hours(centres_s), medians[dog], "k", lw=1.0, label="5-min median"
-        )
         ax_time.set_title(
             f"{st.DOG[dog]['label']}:  $\\sigma_\\epsilon$ = {sd_ms:.3f} ms,  "
             f"$c\\,\\sigma_\\epsilon$ = {sd_ms / MS_PER_CM:.2f} cm",
@@ -108,23 +88,6 @@ def main():
             f"largest |eps| {np.abs(residual_ms).max():.3f} ms"
         )
 
-    for ax, dog in zip(axes[:, 1], st.DOGS, strict=True):
-        parts = []
-        for other in st.DOGS:
-            if other == dog:
-                continue
-            both = np.isfinite(medians[dog]) & np.isfinite(medians[other])
-            r = fc.correlation(medians[dog][both], medians[other][both])
-            parts.append(f"DOG {other}: $r$ = {r:.2f}")
-            print(f"5-min medians, DOG {dog} vs {other}: r = {r:.3f}, n = {both.sum()}")
-        ax.set_title("5-min median vs " + ",  ".join(parts), loc="right", pad=3)
-    fig.legend(
-        handles=[points, median_line],
-        loc="outside upper right",
-        ncols=2,
-        markerscale=4,
-        columnspacing=1.2,
-    )
     axes[0, 0].set_ylim(-limit_ms, limit_ms)
     axes[0, 1].set_xlim(st.TIME_LIMITS_H)
     axes[-1, 1].set_xticks(st.TIME_TICKS_H)

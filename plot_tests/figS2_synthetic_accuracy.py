@@ -1,9 +1,11 @@
 """Position errors of DOG 3 over realistic synthetic surveys, for two models.
 
 Question: how far from the truth does a survey with realistic errors put a DOG?
-Message: the paper's Gauss-Newton model scatters by about 25 cm east, 19 cm north
-and 77 cm up; the final model by about 11, 10 and 19 cm. Neither is biased
-horizontally. Replaces Figs. B8/B9.
+Message: the paper's Gauss-Newton model scatters by about 17 cm east, 8 cm north
+and 74 cm up; the final model by about 6, 5 and 17 cm. Both are offset about 15 cm
+to the north-west (Gauss-Newton 15 W, 17 N; final model 11 W, 10 N), the shift of
+the steady current and lateral gradient, which no survey sees in its residuals.
+Replaces Figs. B8/B9.
 
 Inputs: Realistic_Synthetic coverage_all.csv (cell random_lever_fixed: Gauss-Newton,
 one dc per DOG, lever arm at the truth) and MCMC_Synthetic

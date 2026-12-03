@@ -57,7 +57,7 @@ def main():
         DENSITY_RADIUS_H,
         DENSITY_RADIUS_M,
         s=0.6,
-        label="Mean of the four antennas, every epoch",
+        label="Mean of GNSS Receivers",
     )
     edges_s = np.arange(gps_s[0], gps_s[-1] + MEDIAN_WINDOW_S, MEDIAN_WINDOW_S)
     centres_s, median, _ = fc.binned_percentiles(

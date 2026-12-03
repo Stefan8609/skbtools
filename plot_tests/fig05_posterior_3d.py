@@ -118,7 +118,7 @@ def sd_header(draws, symbols, units):
     parts = []
     for symbol, sd, unit in zip(symbols, draws.std(axis=0), units, strict=True):
         digits = 1 if sd < 10.0 else 0
-        parts.append(f"$\\sigma_{symbol}$ = {sd:.{digits}f} {unit}")
+        parts.append(f"$\\sigma_{{{symbol}}}$ = {sd:.{digits}f} {unit}")
     return ",  ".join(parts)
 
 
@@ -126,7 +126,7 @@ def correlation_header(draws, symbols):
     """Text with the three pairwise correlations of the plotted parameters."""
     rho = np.corrcoef(draws.T)
     return ",  ".join(
-        f"$\\rho_{{{symbols[i]}{symbols[j]}}}$ = {fc.signed(rho[i, j], '.2f')}"
+        f"$\\rho_{{{symbols[i]},{symbols[j]}}}$ = {fc.signed(rho[i, j], '.2f')}"
         for i, j in ((0, 1), (0, 2), (1, 2))
     )
 
@@ -152,7 +152,7 @@ def main():
     panels = (
         {
             "title": f"DOG {DOG} position",
-            "symbols": "ENU",
+            "symbols": ("E", "N", "U"),
             "units": ("cm", "cm", "cm"),
             "draws": enu_cm,
             "half_widths": np.full(3, ENU_HALF_WIDTH_CM),
@@ -160,27 +160,27 @@ def main():
         },
         {
             "title": "Lever arm",
-            "symbols": "xyz",
+            "symbols": ("p_x", "p_y", "p_z"),
             "units": ("cm", "cm", "cm"),
             "draws": lever_cm,
             "half_widths": np.full(3, LEVER_HALF_WIDTH_CM),
-            "labels": ("$l_x$ (cm)", "$l_y$ (cm)", "$l_z$ (cm)"),
+            "labels": tuple(f"Lever arm {name} (cm)" for name in fc.LEVER_LABELS),
         },
         {
             "title": f"DOG {DOG} biases and height",
-            "symbols": "ctz",
+            "symbols": ("\\delta c", "\\delta t", "p_z - U"),
             "units": ("mm/s", "µs", "cm"),
             "draws": tradeoff,
             "half_widths": TRADEOFF_BOX_SD * tradeoff.std(axis=0),
             "labels": (
                 "ESV bias $\\delta c$ (mm/s)",
                 "Timing bias $\\delta t$ (µs)",
-                "$l_z - U$ (cm)",
+                "Lever arm minus Up $p_z - U$ (cm)",
             ),
         },
         {
             "title": "East position of the three DOGs",
-            "symbols": "134",
+            "symbols": tuple(f"E_{d}" for d in dogs),
             "units": ("cm", "cm", "cm"),
             "draws": east_cm,
             "half_widths": np.full(3, EAST_HALF_WIDTH_CM),

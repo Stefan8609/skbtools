@@ -86,16 +86,6 @@ def huber_weights(residuals, huber_k):
 
 
 @njit(cache=True)
-def paired_time_mid(emission_times):
-    """Reference epoch t_mid (s) of the clock drift.
-
-    Half-way between the first and last paired GPS emission times of the DOG, as
-    in the MCMC (``MCMC_sampler``): ``dt(t) = dt0 + drift_rate * (t - t_mid)``.
-    """
-    return 0.5 * (emission_times[0] + emission_times[-1])
-
-
-@njit(cache=True)
 def drift_step(J, residuals, t_from_mid):
     """Gauss-Newton step for (x, y, z, time_bias, esv_bias, drift_rate).
 
@@ -255,7 +245,8 @@ def _geiger_at_offset(
         if clock_drift:
             # Pairs change between iterations here, so t_mid follows them.
             emission_times = GPS_clock - GPS_full
-            t_from_mid = emission_times - paired_time_mid(emission_times)
+            t_mid = 0.5 * (emission_times[0] + emission_times[-1])
+            t_from_mid = emission_times - t_mid
         delta = gauss_newton_step(
             guess,
             transponder_coordinates_full,
@@ -486,7 +477,9 @@ def final_bias_geiger(
     t_from_mid = np.zeros(len(GPS_clock))
     if clock_drift:
         emission_times = GPS_clock - GPS_full
-        t_mid = paired_time_mid(emission_times)
+        # dt(t) = dt0 + drift_rate * (t - t_mid), t_mid half-way between the first
+        # and last paired emission times, as in MCMC_sampler.
+        t_mid = 0.5 * (emission_times[0] + emission_times[-1])
         t_from_mid = emission_times - t_mid
 
     while np.linalg.norm(delta) > epsilon and k < 100:
@@ -668,7 +661,8 @@ def lever_bias_geiger(
         observed = CDOG_full - estimate[3]
         residuals = (GPS_full - estimate[3]) - observed
         emission_times = GPS_clock - GPS_full
-        t_from_mid = emission_times - paired_time_mid(emission_times)
+        t_mid = 0.5 * (emission_times[0] + emission_times[-1])
+        t_from_mid = emission_times - t_mid
         if clock_drift:
             residuals = residuals + estimate[5] * t_from_mid
         inliers = residual_inliers(residuals)

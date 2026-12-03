@@ -47,6 +47,8 @@ uv.lock
 *.png
 *.pdf
 
+!prompts.txt
+
 !Paper_Data/*.npz
 
 # Claude and Codex
